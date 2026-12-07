@@ -8,6 +8,7 @@ import io
 import json
 import os
 import pathlib
+import re
 import tempfile
 import unittest
 import urllib.error
@@ -86,7 +87,8 @@ class FakeClient:
             self.prefills.append(fields)
             return self.html.get("prefilled") or fixture("expense_prefilled.html")
         steps = {"yyriarvestus.perioodid_sulge": "closing", "yyriarvestus.perioodid_tyhista_sulgemine": "unclosing"}
-        unseen = {"yyriarvestus.perioodid_kinnita": "confirming", "yyriarvestus.perioodid_tyhista_kinnitamine": "unconfirming"}
+        unseen = {"yyriarvestus.perioodid_kinnita": "confirming", "yyriarvestus.perioodid_tyhista_kinnitamine": "unconfirming",
+                  "yyriarvestus.perioodid_taasava": "reopening"}
         if dict(fields).get("screen") in unseen and not dict(fields).get("action"):
             self.posts.append(fields)  # a page Kojamees has not seen: opening it counts as a save
             return self.html.get(unseen[dict(fields)["screen"]], "")
@@ -132,6 +134,21 @@ def sent(fields, name):
 
 
 class Parsing(unittest.TestCase):
+    def test_a_dialogs_title_and_unit_are_data_not_shape(self):
+        button = ('<form><input type="hidden" name="arvesti_id" value=""><button type="submit" onclick="'
+                  "this.form.elements['arvesti_id'].value = '{id}'; $('#unit').html('{unit}'); "
+                  "$('#d').dialog({{ modal: true, title:'Fixed use: Test Street 1-{apt} {meter}' }}); return false;"
+                  '">Fixed use</button></form>')
+        heat, water = (kojamees.forms(button.format(id=i, unit=u, apt=a, meter=m))[0]
+                       for i, u, a, m in (("11", "MWh", "1", "Heat"), ("72", "m³", "7", "Cold water")))
+        self.assertEqual(heat.shape, water.shape)
+        acts = kojamees.forms(button.format(id=11, unit="MWh", apt=1, meter="Heat").replace("return false;", "this.form.submit();"))[0]
+        self.assertNotEqual(heat.shape, acts.shape)
+        old = {**heat.shape, "buttons": {k: [re.sub(r"\d+", "N", button.format(id=11, unit="MWh", apt=1, meter="Heat")
+                                                   .split('onclick="')[1].split('"')[0])] + v[1:] for k, v in heat.shape["buttons"].items()}}
+        self.assertNotEqual(old, water.shape)  # a baseline accepted before this rule ...
+        self.assertEqual(kojamees.normalised(old), water.shape)  # ... still matches
+
     def test_periods(self):
         found = kojamees.periods(fixture("readings_2026_10.html"))
         self.assertEqual([p["name"] for p in found], ["2026 november", "2026 oktoober", "2026 september"])
@@ -398,17 +415,42 @@ class Writes(unittest.TestCase):
 
     def test_reopen_never_loads_the_reopen_screen_in_a_dry_run(self):
         code, out, _, client = run("reopen", "--period", "2026-10")
-        self.assertEqual(code, 0)
+        self.assertEqual((code, client.posts, client.prefills), (0, [], []))
         self.assertNotIn("yyriarvestus.perioodid_taasava", [screen for screen, _ in client.requests])
         self.assertIn("Korto form: yyriarvestus.perioodid_taasava", out)  # the dry run says what would be posted
-        code, _, _, client = run("reopen", "--period", "2026-10", "--apply")
-        self.assertEqual((code, sent(client.posts[0], "screen")), (1, ["yyriarvestus.perioodid_taasava"]))
+        self.assertIn("does not open it", out)
+
+    def test_reopen_presses_taasava_only_on_the_page_described(self):
+        page = step_page_like("yyriarvestus.perioodid_taasava", "2", "Taasava", "taasava")
         opened = {("yyriarvestus.naidud", None): fixture("readings_2026_10.html").replace("(jaotatud)", "(avatud)")}
-        self.assertEqual(run("reopen", "--period", "2026-10", "--apply", after=opened)[0], 0)
+        code, _, err, client = run("reopen", "--period", "2026-10", "--apply", pages={"reopening": page}, after=opened, after_posts=2)
+        self.assertEqual(code, 0, err)
+        self.assertEqual([(sent(f, "screen"), sent(f, "action")) for f in client.posts],
+                         [(["yyriarvestus.perioodid_taasava"], [""]), (["yyriarvestus.perioodid_taasava"], ["taasava"])])
+        code, _, err, client = run("reopen", "--apply", after=opened)  # Korto reopened as the page opened: nothing more
+        self.assertEqual((code, len(client.posts)), (0, 1), err)
+        for other in ("", page.replace("value = 'taasava'", "value = 'kustuta'"), page.replace(">Tagasi<", ">Kustuta<")):
+            code, _, err, client = run("reopen", "--apply", pages={"reopening": other})  # described, never pressed
+            self.assertEqual((code, len(client.posts), "not the one Kojamees knows" in err), (2, 1, True), other[-120:])
+        code, _, err, _ = run("reopen", "--apply", pages={"reopening": page.replace(">Taasava<", ">Ava<")})
+        self.assertIn("button Ava (action taasava)", err)  # what a new page offers, so it can be written in
+        cost = '<input type="hidden" name="kululiigi_id" value="{}"><input type="hidden" name="perioodi_id"'
+        code, _, err, client = run("reopen", "--apply", pages={"reopening": page.replace('<input type="hidden" name="perioodi_id"', cost.format(""))},
+                                   after=opened, after_posts=2)  # an empty field Korto adds carries nothing
+        self.assertEqual((code, len(client.posts)), (0, 2), err)
+        code, _, err, client = run("reopen", "--apply", pages={"reopening": page.replace('<input type="hidden" name="perioodi_id"', cost.format("5"))})
+        self.assertEqual((code, len(client.posts)), (2, 1))
+        self.assertIn("fields Kojamees does not know (kululiigi_id=5)", err)
+
+    def test_reopen_takes_only_a_distributed_period_and_a_button_that_only_opens(self):
         confirmed = {("yyriarvestus.naidud", None): fixture("readings_2026_10.html").replace("(jaotatud)", "(kinnitatud)")}
-        for argv, pages in ((("reopen",), None), (("reopen", "--period", "2026-09"), None), (("reopen", "--period", "2026-10"), confirmed)):
-            code, _, err, _ = run(*argv, pages=pages)  # open; closed; invoices confirmed
-            self.assertEqual((code, "only a distributed period" in err), (2, True), argv)
+        for argv, pages in ((("reopen", "--period", "2026-09"), None), (("reopen",), confirmed)):
+            code, _, err, client = run(*argv, "--apply", pages=pages)  # closed; no distributed period
+            self.assertEqual((code, client.posts, "jaotatud" in err), (2, [], True), argv)
+        view = fixture("period_view.html").replace("value = 'yyriarvestus.perioodid_taasava';",
+                                                   "value = 'yyriarvestus.perioodid_taasava'; this.form.elements['action'].value = 'taasava';")
+        code, _, err, client = run("reopen", "--apply", pages={("yyriarvestus.perioodid_vaata", "2"): view})
+        self.assertEqual((code, client.posts, "no longer only opens its page" in err), (2, [], True))
 
     def test_add_expense_redoes_the_sums_and_refuses_a_stale_total(self):
         code, out, err, client = run("add-expense", "--like", "heat", "read[0][kogus]=5", "tehing[arve_nr]=101",
