@@ -389,7 +389,8 @@ def forms(html):
 
 def fingerprint(form):
     """A form's shape without its data: what Korto expects to receive. Names have numbers and ids as N;
-    the order of control types per name matters, because PHP keeps the last of repeated names."""
+    the order of control types per name matters, because PHP keeps the last of repeated names, except for
+    names ending in [] that PHP collects into a list: only which types they come in matters."""
     names, buttons = {}, {}
     for c in form:
         if c["type"] in BUTTONS:
@@ -401,6 +402,8 @@ def fingerprint(form):
             names.setdefault(c["name"], []).append(kind)
     fields = {}
     for name, kinds in names.items():
+        if name.endswith("[]"):  # PHP collects every one; how many there are is data (e.g. one box per apartment)
+            kinds = sorted(set(kinds))
         fields.setdefault(re.sub(r"\d+", "N", name), set()).add(" ".join(kinds))
     return {"form": dict(form.attrs), "fields": {k: sorted(v) for k, v in sorted(fields.items())},
             "buttons": dict(sorted(buttons.items()))}

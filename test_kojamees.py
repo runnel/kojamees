@@ -272,6 +272,12 @@ class Forms(unittest.TestCase):
         fields = kojamees.press(form, "Prognoosi")  # a dialog button: the other dialogs are disabled
         self.assertEqual((sent(fields, "action"), sent(fields, "note[text]")), (["prognoosi"], []))
 
+    def test_how_many_list_fields_a_form_has_is_data_not_shape(self):
+        boxes = lambda n: kojamees.forms("<form>" + '<input type="checkbox" name="korterid[]" value="1">' * n
+                                         + '<input type="hidden" name="a"><input type="text" name="a"></form>')[0].shape
+        self.assertEqual(boxes(11), boxes(5))  # one box per apartment still missing a reading
+        self.assertNotEqual(boxes(5), kojamees.forms('<form><input type="text" name="korterid[]"></form>')[0].shape)
+
     def test_unknown_fields_buttons_and_options_fail_loudly(self):
         form = kojamees.find_form(fixture("readings_2026_10.html"), "kuude_arv")
         odd = kojamees.forms('<form><input type="hidden" name="action"><button disabled onclick="this.form.elements'
