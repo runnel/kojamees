@@ -29,12 +29,12 @@ Ta katab kuuringu ja selle ümbruse, mitte midagi muud:
 
 - **Sisselogimine:** Korto enda Smart-ID, Mobiil-ID või paroolisisselogimisega, hoitud nagu brauser seda hoiab.
 - **Lugemine:** perioodid, näidud ja nende ajalugu, kontroll ning Korto tabelid: kululiigid, laekumised, saldod, kulud, jaotus, arved.
-- **Kirjutamine, kuivkäivitusena kuni `--apply`:** näidu sisestamine või kustutamine, elanike arv, kuluarve, fikseeritud hind, panga väljavõtte laekumiste import, puuduvate näitude prognoos, kulude jaotamine, jaotatud perioodi taasavamine, kinnitatud perioodi sulgemine ja sulgemise tühistamine, uue perioodi avamine. Vaata [docs/DESIGN.md](docs/DESIGN.md).
+- **Kirjutamine, kuivkäivitusena kuni `--apply`:** näidu sisestamine või kustutamine, elanike arv, kuluarve, fikseeritud hind, panga väljavõtte laekumiste import, puuduvate näitude prognoos, kulude jaotamine, jaotatud perioodi taasavamine, arvete kinnitamine ja kinnituse tühistamine, kinnitatud arvete saatmine omanikele, kinnitatud perioodi sulgemine ja sulgemise tühistamine, uue perioodi avamine. Vaata [docs/DESIGN.md](docs/DESIGN.md).
 - **Allalaadimine:** korteri arve PDF-ina, nagu Korto selle trükib, omanikele, kel pole e-posti.
 - **Valvamine:** `kojamees selftest` võrdleb Korto vorme nendega, mida Kojamees viimati nägi.
 - **Teenindamine:** `kojamees mcp` pakub samu käske AI-agendile; muudatus vajab oma kuivkäivituse tokenit.
 
-Kõik muu Kortos jääb esialgu veebi: arvete kinnitamine ja kinnituse tühistamine, arvete, kirjade või meeldetuletuste saatmine, kreeditarved, omanikud, dokumendid, seaded ja ükski teine ühistu peale sinu oma.
+Kõik muu Kortos jääb esialgu veebi: muude kirjade ja meeldetuletuste saatmine, e-arved, kreeditarved, omanikud, dokumendid, seaded ja ükski teine ühistu peale sinu oma.
 
 ## Kus see töötab
 
@@ -143,6 +143,9 @@ kojamees add-expense --like heat "tehing[arve_nr]=101" "read[0][kogus]=5.123"
 kojamees forecast                                  # Korto prognoos igale puuduvale näidule
 kojamees check && kojamees distribute              # kulude jaotamine ja arvete tegemine
 kojamees reopen                                    # viimase jaotatud perioodi taasavamine
+kojamees confirm-invoices                          # jaotatud perioodi arvete kinnitamine (Korto nummerdab arved)
+kojamees send-invoices                             # kinnitatud arved omanikele: kellele ja kui palju, kuni --apply
+kojamees unconfirm-invoices                        # kinnituse tühistamine, kui ühtegi arvet pole veel e-postiga saadetud
 ```
 
 Kuuringu ümber:
@@ -162,6 +165,9 @@ Iga käsk on kuivkäivitus: ta näitab, mis muutuks ning millise Korto vormi ja 
 - `add-expense` alustab varasemast arvest (`--like` võtab selle id või osa partneri nimest; Korto täidab siis oma vormi, nagu arve valimine veebis) ja muudab Korto enda vormivälju, mille kuivkäivitus loetleb. Muudetud ridadel arvutab ta ümber summad, mida Korto leht trükkimise ajal ümber arvutab: uus kogus või hind annab uue summa ilma KM-ta, uus summa uue ühikuhinna, ja kogusumma `tehing[tasuda]` järgib. Ta keeldub arvest, mille read ja kogusumma ei klapi, või arvest, mille partner ja number (numbrita: summa) on perioodis juba olemas. Võrdle kuivkäivitust arvega.
 - `forecast --months 1-12` määrab, mitme eelneva kuu keskmist Korto kasutab (vaikimisi 6).
 - `reopen` taasavab jaotatud perioodi, mitte kunagi perioodi, mille arved on kinnitatud või mis on suletud.
+- `confirm-invoices` võtab jaotatud perioodi (vaikimisi ainsa jaotatud perioodi). Ta keeldub, kui mõni vanem periood pole suletud või kui `check` leiab blokeeriva vea (`--ignore` nagu `check`-il), ja näitab arvete arvu ja summat. Korto lehte nupu Kinnita arved taga pole Kojamees veel näinud, seega kuivkäivitus seda ei ava; `--apply` avab selle ja vajutab Kinnita ainult siis, kui lehel pole midagi täita ning on ainult nupud Kinnita ja Tagasi, muidu näitab lehte ja jääb seisma. Esimene päris kinnitamine on seega ühtlasi selle lehe esimene nägemine.
+- `unconfirm-invoices` võtab kinnitatud perioodi, mille järgmine periood pole kinnitatud, ja töötab nagu `confirm-invoices`. Ta keeldub, kui Korto e-kirjade ajalugu näitab selle perioodi arvekirju: omanikud on arved juba saanud. Paberarvetest Korto Kojamehele loetavat jälge ei jäta.
+- `send-invoices` vajutab kinnitatud perioodis Korto nuppu Trüki ja saada märgitud: e-postiga arved lähevad omanikele kohe, paberarvetest teeb Korto trükifaili, mille aadressi Kojamees näitab. Kuivkäivitus loetleb iga arve: korter, number, summa, tasuda ja kuhu see läheb (e-posti aadressid või paber). `--apartments 1,3` valib korterid, vaikimisi kõik. Ta keeldub arvest, mis on Korto e-kirjade ajaloo järgi juba saadetud, ja e-arvest; pärast saatmist kontrollib, et iga e-postiga arve kohta tekkis ajalukku uus kiri.
 - `close` vajab perioodi nime. Ta keeldub, kui mõni vanem periood pole suletud, kui järgmine periood on juba kinnitatud või kui Korto sulgemisleht pole see, mida Kojamees tunneb; kuivkäivitus avab selle lehe, mis ise midagi ei tee, ning näitab Korto hoiatusi ja viimast laekumist.
 - `unclose` võtab suletud perioodi, mille järgmine periood pole veel kinnitatud, ja töötab nagu `close`: kuivkäivitus avab Korto lehe, `--apply` vajutab ainult lehel, mida Kojamees tunneb. Sulge periood uuesti enne, kui järgmise perioodi arved kinnitatakse.
 - `import-payments` saadab panga faili muutmata Korto enda impordile ja loetleb Korto eelvaate: iga rea, korteri, mille Korto leidis, kas Korto selle märkis ja miks Kojamees seda ei salvestaks (juba Kortos kuupäeva, summa ja maksja järgi; korterita; summa, mis pole panga oma; kuupäev väljaspool kontrollitavat). `--apply` salvestab read, mille Korto märkis, mitte kunagi rida, millest Kojamees keeldub; `--rows 2,5` salvestab selle asemel täpselt nimetatud read. Ise ta ühtegi rida ei märgi. Korto hoiab eelvaadet sessioonis: brauserist kopeeritud sessiooniga ära käivita seda, kui veebi import on lahti.

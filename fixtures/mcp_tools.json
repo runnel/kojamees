@@ -634,5 +634,94 @@
    ],
    "additionalProperties": false
   }
+ },
+ {
+  "name": "confirm-invoices",
+  "title": "Confirm a distributed period's invoices, which numbers them",
+  "description": "Confirm a distributed period's invoices, which numbers them. A dry run that changes nothing in Korto unless called with `confirm`: show the dry run to the person, and after their yes call again with the same arguments and the token it gave.",
+  "annotations": {
+   "title": "Confirm a distributed period's invoices, which numbers them",
+   "readOnlyHint": false,
+   "openWorldHint": true,
+   "destructiveHint": true
+  },
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "period": {
+     "type": "string",
+     "description": "period id or YYYY-MM (default: the jaotatud period)"
+    },
+    "ignore": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     },
+     "description": "meters `check` skips entirely, as in `kojamees check`"
+    },
+    "confirm": {
+     "type": "string",
+     "description": "the token this tool's dry run gave: apply exactly that change, with the same arguments, only after the person said yes"
+    }
+   },
+   "required": [],
+   "additionalProperties": false
+  }
+ },
+ {
+  "name": "unconfirm-invoices",
+  "title": "Cancel the confirmation of a period's invoices that were not e-mailed",
+  "description": "Cancel the confirmation of a period's invoices that were not e-mailed. A dry run that changes nothing in Korto unless called with `confirm`: show the dry run to the person, and after their yes call again with the same arguments and the token it gave.",
+  "annotations": {
+   "title": "Cancel the confirmation of a period's invoices that were not e-mailed",
+   "readOnlyHint": false,
+   "openWorldHint": true,
+   "destructiveHint": true
+  },
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "period": {
+     "type": "string",
+     "description": "period id or YYYY-MM (default: the kinnitatud period)"
+    },
+    "confirm": {
+     "type": "string",
+     "description": "the token this tool's dry run gave: apply exactly that change, with the same arguments, only after the person said yes"
+    }
+   },
+   "required": [],
+   "additionalProperties": false
+  }
+ },
+ {
+  "name": "send-invoices",
+  "title": "E-mail a confirmed period's invoices to the owners and make the print file of the paper ones",
+  "description": "E-mail a confirmed period's invoices to the owners and make the print file of the paper ones. A dry run that changes nothing in Korto unless called with `confirm`: show the dry run to the person, and after their yes call again with the same arguments and the token it gave.",
+  "annotations": {
+   "title": "E-mail a confirmed period's invoices to the owners and make the print file of the paper ones",
+   "readOnlyHint": false,
+   "openWorldHint": true,
+   "destructiveHint": true
+  },
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "period": {
+     "type": "string",
+     "description": "period id or YYYY-MM (default: the confirmed period)"
+    },
+    "apartments": {
+     "type": "string",
+     "description": "send only these apartments' invoices (default: all)"
+    },
+    "confirm": {
+     "type": "string",
+     "description": "the token this tool's dry run gave: apply exactly that change, with the same arguments, only after the person said yes"
+    }
+   },
+   "required": [],
+   "additionalProperties": false
+  }
  }
 ]
