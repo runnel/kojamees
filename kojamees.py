@@ -1569,9 +1569,8 @@ def prefilled(client, period_id, like):
     if like is None and not options:  # selftest, and no earlier invoice to start from
         return None, None
     chosen = (options[:1] if like is None else [o for o in options if o[0] == like]
-              or [o for o in options if like.lower() in o[1].lower()])
-    if not chosen and like and like.isdigit():  # an invoice of an older period, by the id its link carries:
-        chosen = [(like, "")]                     # Korto's list offers only the last period, its server takes any
+              or ([(like, "")] if like.isdigit() else [])  # an older period's invoice, by the id its link carries:
+              or [o for o in options if like.lower() in o[1].lower()])  # the list offers only the last period's
     if len(chosen) != 1:
         raise UsageError("--like must match one earlier invoice: " + "; ".join(f"{v} {text}" for v, text in options)
                          + " (an older one: its id, from tehingu_id in its link)")
@@ -1586,6 +1585,23 @@ def prefilled(client, period_id, like):
     return filled, chosen[0][1] or f"{value(filled, 'tehing[nimi]')} (invoice {chosen[0][0]})"
 
 
+def older_invoice_problems(client, period, form):
+    """An invoice picked by id, not from Korto's list: Korto moves its date and service month one month on, and
+    nothing but its rows' cost types shows it is this association's own."""
+    problems, end = [], period_end(period["name"])
+    day = _date(value(form, "tehing[kuupaev]") or "")
+    if not day or (day.year, day.month) != (end.year, end.month):
+        problems.append(f"tehing[kuupaev] {value(form, 'tehing[kuupaev]')} is not in {period['name']}: set it")
+    month = value(form, "tehing[teenuse_kuu]")
+    if month and month != str(end.month):
+        problems.append(f"tehing[teenuse_kuu] is {month}, the period's month is {end.month}: set it, or empty it")
+    own = {cost_id for _, cost_id in cost_types(client.get("yyriarvestus.kululiigid", perioodi_id=period["id"]))}
+    foreign = sorted({r.get("kululiigi_id") for r in rows_of(form, "read").values() if r.get("kululiigi_id")} - own)
+    if foreign:
+        problems.append(f"cost types {', '.join(foreign)} are not this association's: not one of its invoices")
+    return problems
+
+
 def cmd_add_expense(client, args):
     period = writable(client, args.period)
     (form, template), changes = prefilled(client, period["id"], args.like), []
@@ -1598,9 +1614,8 @@ def cmd_add_expense(client, args):
     given = [name for name, _, _ in changes]
     recompute(form, given)
     lines, problems = expense_lines(form, given)
-    day, end = _date(value(form, "tehing[kuupaev]") or ""), period_end(period["name"])
-    if not day or (day.year, day.month) != (end.year, end.month):  # Korto moves an older invoice's date one month on
-        problems.append(f"tehing[kuupaev] {value(form, 'tehing[kuupaev]')} is not in {period['name']}")
+    if template.endswith(f"(invoice {args.like})"):
+        problems += older_invoice_problems(client, period, form)
     lines = [(n, "", value(form, n)) for n in HEADER if n not in given] + lines
     lines += [] if "tehing[tasuda]" in given else [("tehing[tasuda]", "", value(form, "tehing[tasuda]"))]
     due, number = _cents(_money(value(form, "tehing[tasuda]") or "") or Decimal(0)), value(form, "tehing[arve_nr]")
