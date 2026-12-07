@@ -389,7 +389,7 @@
    "properties": {
     "period": {
      "type": "string",
-     "description": "period id or YYYY-MM (default: the open period)"
+     "description": "period id or YYYY-MM (default: the jaotatud period)"
     },
     "confirm": {
      "type": "string",

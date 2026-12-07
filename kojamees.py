@@ -400,7 +400,7 @@ def fingerprint(form):
     names, buttons = {}, {}
     for c in form:
         if c["type"] in BUTTONS:
-            buttons[f"{_label(c)}|{c['dialog']}"] = [re.sub(r"\d+", "N", c["onclick"]), "confirm(" in c["onclick"], c["action"]]
+            buttons[f"{_label(c)}|{c['dialog']}"] = [_onclick(c["onclick"]), "confirm(" in c["onclick"], c["action"]]
         elif c["name"]:
             kind = c["type"] + ("!" if c["disabled"] else "")
             if c["type"] == "radio" or (c["type"] == "hidden" and c["name"] in ("screen", "action")):
@@ -413,6 +413,20 @@ def fingerprint(form):
         fields.setdefault(re.sub(r"\d+", "N", name), set()).add(" ".join(kinds))
     return {"form": dict(form.attrs), "fields": {k: sorted(v) for k, v in sorted(fields.items())},
             "buttons": dict(sorted(buttons.items()))}
+
+
+def _onclick(text):
+    """A button's onclick without its data: numbers, and the title and unit its dialog shows, which name the row's
+    apartment and meter (a readings form whose last meter is heat showed MWh, one with only cold water m³)."""
+    return re.sub(r"(title:\s*'|\.html\(')[^']*'", r"\1T'", re.sub(r"\d+", "N", text))
+
+
+def normalised(shape):
+    """A stored shape as fingerprint() makes it now, so a baseline accepted before stays valid."""
+    if not isinstance(shape, dict) or not isinstance(shape.get("buttons"), dict):
+        return shape
+    return {**shape, "buttons": {k: [_onclick(v[0])] + v[1:] if isinstance(v, list) and v and isinstance(v[0], str) else v
+                                 for k, v in shape["buttons"].items()}}
 
 
 def differences(old, new):
@@ -969,7 +983,10 @@ def load_baseline(client, everything=False):
         stored = {}
     stored = stored if isinstance(stored, dict) else {}
     mine = stored.get(str(client.union_id))
-    return stored if everything else mine if isinstance(mine, dict) else {}
+    if everything:
+        return stored
+    return {k: {**v, "shape": normalised(v["shape"])} if isinstance(v, dict) and "shape" in v else v
+            for k, v in mine.items()} if isinstance(mine, dict) else {}
 
 
 def unmatched(client, key, form):
@@ -1085,7 +1102,10 @@ def describe(html):
     for form in forms(html):
         if any(c["name"] == "_csrf_token" for c in form):
             parts += [f"field {c['name']}={c['value']}" for c in form if c["name"] and c["type"] not in ("hidden",) + BUTTONS]
-            parts += [f"button {_label(c)}" for c in form if c["type"] == "submit" and _label(c)]
+            for c in form:
+                if c["type"] == "submit" and _label(c):  # with the action it sets, so a new page can be written in
+                    sets = re.search(r"elements\['action'\]\.value\s*=\s*'([^']*)'", c["onclick"])
+                    parts.append(f"button {_label(c)}" + (f" (action {sets.group(1)})" if sets else ""))
     return "; ".join(parts)
 
 
@@ -1100,7 +1120,11 @@ STEPS = {"close": {"open": "Sulge periood", "screen": "yyriarvestus.perioodid_su
          "confirm-invoices": {"open": "Kinnita arved", "screen": "yyriarvestus.perioodid_kinnita", "press": "Kinnita",
                               "action": "kinnita", "from": "jaotatud", "to": "kinnitatud", "seen": False},
          "unconfirm-invoices": {"open": "Tühista kinnitamine", "screen": "yyriarvestus.perioodid_tyhista_kinnitamine",
-                                "press": "Tühista", "action": "tyhista", "from": "kinnitatud", "to": "jaotatud", "seen": False}}
+                                "press": "Tühista", "action": "tyhista", "from": "kinnitatud", "to": "jaotatud", "seen": False},
+         # Taasava periood asks confirm() in the browser, yet its live press of 07.12.2026 left the period distributed:
+         # like the others it only opens a page of Korto's own. "asks": the period page's button may carry confirm().
+         "reopen": {"open": REOPEN, "screen": "yyriarvestus.perioodid_taasava", "press": "Taasava", "action": "taasava",
+                    "from": "jaotatud", "to": "avatud", "seen": False, "asks": True}}
 NAMED = ("close", "unclose")  # steps that always take --period; the others default to the one period they can act on
 
 
@@ -1165,7 +1189,7 @@ def unseen_step(client, args, step, period, available):
                 problems.append(f"check: {line} (kojamees check --period {args.period or period['id']})")
             else:
                 print(f"check warns: {line}")
-    else:
+    elif args.command == "unconfirm-invoices":
         sent = invoice_emails(client, period)
         changes.append(("invoice e-mails sent", "", f"{sum(len(v) for v in sent.values())}" if sent else "none"))
         if sent:
@@ -1185,10 +1209,13 @@ def unseen_step(client, args, step, period, available):
         if state_of(client, period) == step["to"]:
             return None  # Korto acted as the page opened
         page = step_form(answer, period, step)  # an unknown page: described, never pressed
-        hidden = {c["name"] for c in page if c["type"] == "hidden" and c["name"]}
-        if hidden - {"_csrf_token", "screen", "action", "perioodi_id", "yhistu_id", "tab"} - {n for n in hidden if n.startswith("return")}:
+        hidden = dict((c["name"], c["value"]) for c in page if c["type"] == "hidden" and c["name"])  # PHP keeps the last
+        known = {"_csrf_token", "screen", "action", "perioodi_id", "yhistu_id", "tab"}
+        # an empty field carries nothing (the reopen page of 07.12.2026 had an empty kululiigi_id); a filled one stops it
+        unknown = {n: v for n, v in hidden.items() if n not in known and not n.startswith("return") and v != ""}
+        if unknown:
             raise UsageError(f"Korto's page for {step['open']} sends fields Kojamees does not know "
-                             f"({', '.join(sorted(hidden))}): {describe(answer)}. Do it in the web UI.")
+                             f"({', '.join(f'{n}={v}' for n, v in sorted(unknown.items()))}): {describe(answer)}. Do it in the web UI.")
         for warning in warnings(answer):
             print("Korto warns:", warning)
         answer = client.post(press(page, step["press"]))
@@ -1205,7 +1232,7 @@ def opening(form, step):
     button = ([c for c in candidates if not c["dialog"]] or candidates)[0]  # the one press() presses
     fields = press(form, step["open"])
     sent = dict(fields)  # PHP keeps the last of repeated names
-    if sent.get("screen") != step["screen"] or sent.get("action") or "confirm(" in button["onclick"]:
+    if sent.get("screen") != step["screen"] or sent.get("action") or ("confirm(" in button["onclick"] and not step.get("asks")):
         raise UsageError(f"Korto's {step['open']} button no longer only opens its page: do it in the web UI")
     return fields
 
@@ -1460,20 +1487,6 @@ def cmd_distribute(client, args):
             return "the period is still open"
     return submit(client, args, "distribute", form, f"{period['name']}: distribute costs", [("distribution date", before, date)],
                   press(form, "Jaota kulud"), verify)
-
-
-def cmd_reopen(client, args):
-    period, _ = resolve(client, args.period, newest=True)
-    if period["state"] in ("", "avatud", "kinnitatud", "suletud"):  # unknown, open, invoices confirmed, closed
-        raise UsageError(f"{period['name']} is {period['state']}: only a distributed period is reopened here")
-    # never the reopen screen itself in a dry run: it may act as soon as it is loaded
-    form = find_form(client.get("yyriarvestus.perioodid_vaata", perioodi_id=period["id"]), REOPEN)
-
-    def verify(answer):
-        if state_of(client, period) != "avatud":
-            return f"the period is {state_of(client, period)}"
-    return submit(client, args, f"period:{period['state']}", form, f"{period['name']}: reopen", [("state", period["state"], "avatud")],
-                  press(form, REOPEN), verify)
 
 
 def cmd_set_residents(client, args):
@@ -1823,7 +1836,7 @@ def cmd_add_expense(client, args):
 COMMANDS = {"periods": cmd_periods, "readings": cmd_readings, "check": cmd_check, "summary": cmd_summary,
             "table": cmd_table, "history": cmd_history, "invoice-pdf": cmd_invoice_pdf,
             "set-reading": cmd_set_reading, "delete-reading": cmd_delete_reading, "forecast": cmd_forecast,
-            "distribute": cmd_distribute, "reopen": cmd_reopen, "add-expense": cmd_add_expense,
+            "distribute": cmd_distribute, "reopen": cmd_period_step, "add-expense": cmd_add_expense,
             "set-residents": cmd_set_residents, "set-price": cmd_set_price, "new-period": cmd_new_period,
             "close": cmd_period_step, "unclose": cmd_period_step, "selftest": cmd_selftest, "import-payments": cmd_import_payments,
             "confirm-invoices": cmd_period_step, "unconfirm-invoices": cmd_period_step, "send-invoices": cmd_send_invoices}
