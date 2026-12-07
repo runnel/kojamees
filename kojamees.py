@@ -1528,7 +1528,7 @@ def recompute(form, given):
         elif f"read[{i}][hind]" not in given and q and net is not None:  # a new net amount: the unit price follows
             fill(form, f"read[{i}][hind]", str((net / q).quantize(Decimal(1).scaleb(-int(r.get("hinna_tapsus") or 3)), ROUND_HALF_UP)))
         if f"read[{i}][summa_kmga]" not in given and net is not None:
-            fill(form, f"read[{i}][summa_kmga]", str(_cents(net * (1 + (vat or 0) / 100))))
+            fill(form, f"read[{i}][summa_kmga]", str(_cents(net * (1 + (vat or Decimal(0)) / 100))))
     if touched and "tehing[tasuda]" not in given:
         fill(form, "tehing[tasuda]", str(sum((_money(r.get("summa_kmga", "")) or 0 for r in rows_of(form, "read").values()
                                               if r.get("salvestada") == "t"), Decimal(0))))
@@ -1549,8 +1549,8 @@ def expense_lines(form, given):
         typed = {k for k in ("kogus", "hind", "summa_kmta") if f"read[{i}][{k}]" in given}
         if {"summa_kmta", "hind"} <= typed and q is not None and price is not None and _cents(q * price) != net:
             problems.append(f"read[{i}]: kogus x hind is {_cents(q * price)}, summa_kmta is {net}")
-        if any(n.startswith(f"read[{i}][") for n in given) and abs(net * (1 + (vat or 0) / 100) - gross) > CENT:
-            problems.append(f"read[{i}]: summa_kmta with VAT is {_cents(net * (1 + (vat or 0) / 100))}, summa_kmga is {gross}")
+        if any(n.startswith(f"read[{i}][") for n in given) and abs(net * (1 + (vat or Decimal(0)) / 100) - gross) > CENT:
+            problems.append(f"read[{i}]: summa_kmta with VAT is {_cents(net * (1 + (vat or Decimal(0)) / 100))}, summa_kmga is {gross}")
         total += gross
     due = _money(value(form, "tehing[tasuda]") or "")
     if due is None or abs(due - total) > 5 * CENT:  # invoices round their total; more than that is a stale field
@@ -1567,14 +1567,20 @@ def prefilled(client, period_id, like):
         return None, None
     chosen = (options[:1] if like is None else [o for o in options if o[0] == like]
               or [o for o in options if like.lower() in o[1].lower()])
+    if not chosen and like and like.isdigit():  # an invoice of an older period, by the id its link carries:
+        chosen = [(like, "")]                     # Korto's list offers only the last period, its server takes any
     if len(chosen) != 1:
-        raise UsageError("--like must match one earlier invoice: " + "; ".join(f"{v} {text}" for v, text in options))
-    fill(form, "vana_tehingu_id", chosen[0][0])
+        raise UsageError("--like must match one earlier invoice: " + "; ".join(f"{v} {text}" for v, text in options)
+                         + " (an older one: its id, from tehingu_id in its link)")
+    if chosen[0][1]:
+        fill(form, "vana_tehingu_id", chosen[0][0])
+    else:
+        next(c for c in form if c["name"] == "vana_tehingu_id")["value"] = chosen[0][0]
     fill(form, "action", "vali_tehing")
     filled = find_form(client.post(payload(form)), "vana_tehingu_id")
-    if not value(filled, "tehing[nimi]") or not chosen[0][1].startswith(value(filled, "tehing[nimi]")):
-        raise UsageError(f"Korto did not fill the form from {chosen[0][1]}")
-    return filled, chosen[0][1]
+    if not value(filled, "tehing[nimi]") or chosen[0][1] and not chosen[0][1].startswith(value(filled, "tehing[nimi]")):
+        raise UsageError(f"Korto did not fill the form from {chosen[0][1] or 'invoice ' + chosen[0][0]}")
+    return filled, chosen[0][1] or f"{value(filled, 'tehing[nimi]')} (invoice {chosen[0][0]})"
 
 
 def cmd_add_expense(client, args):
@@ -1589,6 +1595,9 @@ def cmd_add_expense(client, args):
     given = [name for name, _, _ in changes]
     recompute(form, given)
     lines, problems = expense_lines(form, given)
+    day, end = _date(value(form, "tehing[kuupaev]") or ""), period_end(period["name"])
+    if not day or (day.year, day.month) != (end.year, end.month):  # Korto moves an older invoice's date one month on
+        problems.append(f"tehing[kuupaev] {value(form, 'tehing[kuupaev]')} is not in {period['name']}")
     lines = [(n, "", value(form, n)) for n in HEADER if n not in given] + lines
     lines += [] if "tehing[tasuda]" in given else [("tehing[tasuda]", "", value(form, "tehing[tasuda]"))]
     due, number = _cents(_money(value(form, "tehing[tasuda]") or "") or Decimal(0)), value(form, "tehing[arve_nr]")

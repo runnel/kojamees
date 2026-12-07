@@ -429,6 +429,18 @@ class Writes(unittest.TestCase):
             self.assertEqual(code, 2, fields)
             self.assertIn(problem, out)
         self.assertEqual(run("add-expense", "--like", "Heat", "tehing[tasuda]=248.05")[0], 0)  # invoice rounding
+        for vat in ("0", ""):  # a supplier without VAT: Korto's VAT field holds 0, or nothing
+            code, out, err, _ = run("add-expense", "--like", "Heat", f"read[0][km_protsent]={vat}", "read[0][hind]=54.26",
+                                    "read[0][kogus]=1")
+            self.assertEqual(code, 0, out + err)
+            self.assertIn(f"1 x 54.26 = 54.26 + {vat}% = 54.26", out)
+        code, out, err, client = run("add-expense", "--like", "7485132")  # an older period's invoice, by its id
+        self.assertEqual(code, 0, out + err)
+        self.assertIn(("vana_tehingu_id", "7485132"), client.prefills[0])
+        self.assertIn("new expense like Heat Supplier (invoice 7485132)", out)
+        code, out, _, _ = run("add-expense", "--like", "7485132", "tehing[kuupaev]=30.09.2026")
+        self.assertEqual(code, 2)
+        self.assertIn("tehing[kuupaev] 30.09.2026 is not in 2026 november", out)
         code, _, err, _ = run("add-expense", "--like", "12")  # Korto prefilled another partner's invoice
         self.assertEqual(code, 2)
         self.assertIn("Korto did not fill the form from Waste Co", err)
