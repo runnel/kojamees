@@ -389,7 +389,8 @@ def forms(html):
 
 def fingerprint(form):
     """A form's shape without its data: what Korto expects to receive. Names have numbers and ids as N;
-    the order of control types per name matters, because PHP keeps the last of repeated names."""
+    the order of control types per name matters, because PHP keeps the last of repeated names, except for
+    names ending in [] that PHP collects into a list: only which types they come in matters."""
     names, buttons = {}, {}
     for c in form:
         if c["type"] in BUTTONS:
@@ -401,6 +402,8 @@ def fingerprint(form):
             names.setdefault(c["name"], []).append(kind)
     fields = {}
     for name, kinds in names.items():
+        if name.endswith("[]"):  # PHP collects every one; how many there are is data (e.g. one box per apartment)
+            kinds = sorted(set(kinds))
         fields.setdefault(re.sub(r"\d+", "N", name), set()).add(" ".join(kinds))
     return {"form": dict(form.attrs), "fields": {k: sorted(v) for k, v in sorted(fields.items())},
             "buttons": dict(sorted(buttons.items()))}
@@ -1528,7 +1531,7 @@ def recompute(form, given):
         elif f"read[{i}][hind]" not in given and q and net is not None:  # a new net amount: the unit price follows
             fill(form, f"read[{i}][hind]", str((net / q).quantize(Decimal(1).scaleb(-int(r.get("hinna_tapsus") or 3)), ROUND_HALF_UP)))
         if f"read[{i}][summa_kmga]" not in given and net is not None:
-            fill(form, f"read[{i}][summa_kmga]", str(_cents(net * (1 + (vat or 0) / 100))))
+            fill(form, f"read[{i}][summa_kmga]", str(_cents(net * (1 + (vat or Decimal(0)) / 100))))
     if touched and "tehing[tasuda]" not in given:
         fill(form, "tehing[tasuda]", str(sum((_money(r.get("summa_kmga", "")) or 0 for r in rows_of(form, "read").values()
                                               if r.get("salvestada") == "t"), Decimal(0))))
@@ -1549,8 +1552,8 @@ def expense_lines(form, given):
         typed = {k for k in ("kogus", "hind", "summa_kmta") if f"read[{i}][{k}]" in given}
         if {"summa_kmta", "hind"} <= typed and q is not None and price is not None and _cents(q * price) != net:
             problems.append(f"read[{i}]: kogus x hind is {_cents(q * price)}, summa_kmta is {net}")
-        if any(n.startswith(f"read[{i}][") for n in given) and abs(net * (1 + (vat or 0) / 100) - gross) > CENT:
-            problems.append(f"read[{i}]: summa_kmta with VAT is {_cents(net * (1 + (vat or 0) / 100))}, summa_kmga is {gross}")
+        if any(n.startswith(f"read[{i}][") for n in given) and abs(net * (1 + (vat or Decimal(0)) / 100) - gross) > CENT:
+            problems.append(f"read[{i}]: summa_kmta with VAT is {_cents(net * (1 + (vat or Decimal(0)) / 100))}, summa_kmga is {gross}")
         total += gross
     due = _money(value(form, "tehing[tasuda]") or "")
     if due is None or abs(due - total) > 5 * CENT:  # invoices round their total; more than that is a stale field
@@ -1566,15 +1569,37 @@ def prefilled(client, period_id, like):
     if like is None and not options:  # selftest, and no earlier invoice to start from
         return None, None
     chosen = (options[:1] if like is None else [o for o in options if o[0] == like]
-              or [o for o in options if like.lower() in o[1].lower()])
+              or ([(like, "")] if like.isdigit() else [])  # an older period's invoice, by the id its link carries:
+              or [o for o in options if like.lower() in o[1].lower()])  # the list offers only the last period's
     if len(chosen) != 1:
-        raise UsageError("--like must match one earlier invoice: " + "; ".join(f"{v} {text}" for v, text in options))
-    fill(form, "vana_tehingu_id", chosen[0][0])
+        raise UsageError("--like must match one earlier invoice: " + "; ".join(f"{v} {text}" for v, text in options)
+                         + " (an older one: its id, from tehingu_id in its link)")
+    if chosen[0][1]:
+        fill(form, "vana_tehingu_id", chosen[0][0])
+    else:
+        next(c for c in form if c["name"] == "vana_tehingu_id")["value"] = chosen[0][0]
     fill(form, "action", "vali_tehing")
     filled = find_form(client.post(payload(form)), "vana_tehingu_id")
-    if not value(filled, "tehing[nimi]") or not chosen[0][1].startswith(value(filled, "tehing[nimi]")):
-        raise UsageError(f"Korto did not fill the form from {chosen[0][1]}")
-    return filled, chosen[0][1]
+    if not value(filled, "tehing[nimi]") or chosen[0][1] and not chosen[0][1].startswith(value(filled, "tehing[nimi]")):
+        raise UsageError(f"Korto did not fill the form from {chosen[0][1] or 'invoice ' + chosen[0][0]}")
+    return filled, chosen[0][1] or f"{value(filled, 'tehing[nimi]')} (invoice {chosen[0][0]})"
+
+
+def older_invoice_problems(client, period, form):
+    """An invoice picked by id, not from Korto's list: Korto moves its date and service month one month on, and
+    nothing but its rows' cost types shows it is this association's own."""
+    problems, end = [], period_end(period["name"])
+    day = _date(value(form, "tehing[kuupaev]") or "")
+    if not day or (day.year, day.month) != (end.year, end.month):
+        problems.append(f"tehing[kuupaev] {value(form, 'tehing[kuupaev]')} is not in {period['name']}: set it")
+    month = value(form, "tehing[teenuse_kuu]")
+    if month and month != str(end.month):
+        problems.append(f"tehing[teenuse_kuu] is {month}, the period's month is {end.month}: set it, or empty it")
+    own = {cost_id for _, cost_id in cost_types(client.get("yyriarvestus.kululiigid", perioodi_id=period["id"]))}
+    foreign = sorted({r.get("kululiigi_id") for r in rows_of(form, "read").values() if r.get("kululiigi_id")} - own)
+    if foreign:
+        problems.append(f"cost types {', '.join(foreign)} are not this association's: not one of its invoices")
+    return problems
 
 
 def cmd_add_expense(client, args):
@@ -1589,6 +1614,8 @@ def cmd_add_expense(client, args):
     given = [name for name, _, _ in changes]
     recompute(form, given)
     lines, problems = expense_lines(form, given)
+    if template.endswith(f"(invoice {args.like})"):
+        problems += older_invoice_problems(client, period, form)
     lines = [(n, "", value(form, n)) for n in HEADER if n not in given] + lines
     lines += [] if "tehing[tasuda]" in given else [("tehing[tasuda]", "", value(form, "tehing[tasuda]"))]
     due, number = _cents(_money(value(form, "tehing[tasuda]") or "") or Decimal(0)), value(form, "tehing[arve_nr]")

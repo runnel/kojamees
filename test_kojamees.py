@@ -79,7 +79,7 @@ class FakeClient:
             return self.html.get("pdf") or ("application/pdf", b"%PDF-1.7 invoice " + dict(fields)["arve_id"].encode())
         if ("action", "vali_tehing") in fields:  # picking an earlier invoice only fills the form
             self.prefills.append(fields)
-            return fixture("expense_prefilled.html")
+            return self.html.get("prefilled") or fixture("expense_prefilled.html")
         steps = {"yyriarvestus.perioodid_sulge": "closing", "yyriarvestus.perioodid_tyhista_sulgemine": "unclosing"}
         if dict(fields).get("screen") in steps and not dict(fields).get("action"):
             self.prefills.append(fields)  # the period page's button only opens Korto's confirmation page
@@ -272,6 +272,13 @@ class Forms(unittest.TestCase):
         fields = kojamees.press(form, "Prognoosi")  # a dialog button: the other dialogs are disabled
         self.assertEqual((sent(fields, "action"), sent(fields, "note[text]")), (["prognoosi"], []))
 
+    def test_how_many_list_fields_a_form_has_is_data_not_shape(self):
+        boxes = lambda n: kojamees.forms("<form>" + '<input type="checkbox" name="korterid[]" value="1">' * n
+                                         + '<input type="hidden" name="a"><input type="text" name="a"></form>')[0].shape
+        self.assertEqual(boxes(11), boxes(5))  # one box per apartment still missing a reading
+        self.assertNotEqual(boxes(5), kojamees.forms('<form><input type="text" name="korterid[]">'
+                                                     '<input type="hidden" name="a"><input type="text" name="a"></form>')[0].shape)
+
     def test_unknown_fields_buttons_and_options_fail_loudly(self):
         form = kojamees.find_form(fixture("readings_2026_10.html"), "kuude_arv")
         odd = kojamees.forms('<form><input type="hidden" name="action"><button disabled onclick="this.form.elements'
@@ -429,6 +436,28 @@ class Writes(unittest.TestCase):
             self.assertEqual(code, 2, fields)
             self.assertIn(problem, out)
         self.assertEqual(run("add-expense", "--like", "Heat", "tehing[tasuda]=248.05")[0], 0)  # invoice rounding
+        for vat in ("0", ""):  # a supplier without VAT: Korto's VAT field holds 0, or nothing
+            code, out, err, _ = run("add-expense", "--like", "Heat", f"read[0][km_protsent]={vat}", "read[0][hind]=54.26",
+                                    "read[0][kogus]=1")
+            self.assertEqual(code, 0, out + err)
+            self.assertIn(f"1 x 54.26 = 54.26 + {vat}% = 54.26", out)
+        code, out, err, client = run("add-expense", "--like", "7485132")  # an older period's invoice, by its id
+        self.assertEqual(code, 0, out + err)
+        self.assertIn(("vana_tehingu_id", "7485132"), client.prefills[0])
+        self.assertIn("new expense like Heat Supplier (invoice 7485132)", out)
+        for fields, problem in ((("tehing[kuupaev]=30.09.2026",), "tehing[kuupaev] 30.09.2026 is not in 2026 november"),
+                                (("tehing[teenuse_kuu]=10",), "tehing[teenuse_kuu] is 10, the period's month is 11")):
+            code, out, _, _ = run("add-expense", "--like", "7485132", *fields)
+            self.assertEqual(code, 2, fields)
+            self.assertIn(problem, out)
+        self.assertEqual(run("add-expense", "--like", "Heat", "tehing[kuupaev]=05.12.2026")[0], 0)  # a picked one: as given
+        row = '<input type="hidden" name="read[0][kululiigi_id]" value="%s">'
+        for cost_id, code in (("901", 0), ("777", 2)):  # its rows' cost types: this association's, or another's
+            pages = {"prefilled": fixture("expense_prefilled.html").replace("</form>", row % cost_id + "</form>")}
+            code_, out, err, _ = run("add-expense", "--like", "7485132", pages=pages)
+            self.assertEqual(code_, code, out + err)
+        self.assertIn("cost types 777 are not this association's", out)
+        self.assertEqual(run("add-expense", "--like", "11")[0], 0)  # an id on the list is the list's invoice
         code, _, err, _ = run("add-expense", "--like", "12")  # Korto prefilled another partner's invoice
         self.assertEqual(code, 2)
         self.assertIn("Korto did not fill the form from Waste Co", err)
