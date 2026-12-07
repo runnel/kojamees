@@ -29,12 +29,12 @@ It covers the monthly billing round and the period around it, and nothing else:
 
 - **Log in:** with Korto's own Smart-ID, Mobile-ID or password login, kept the way your browser keeps it.
 - **Read:** billing periods, meter readings and their history, the check, and Korto's tables: cost types, payments, balances, expenses, distribution, invoices.
-- **Write, a dry run unless `--apply`:** enter or delete a reading, set the number of residents, enter an expense invoice, set a fixed price, import a bank statement's payments, forecast missing readings, distribute costs, reopen a distributed period, close a confirmed one and cancel the closing, open the next. See [docs/DESIGN.md](docs/DESIGN.md).
+- **Write, a dry run unless `--apply`:** enter or delete a reading, set the number of residents, enter an expense invoice, set a fixed price, import a bank statement's payments, forecast missing readings, distribute costs, reopen a distributed period, confirm the invoices and cancel the confirmation, send confirmed invoices to the owners, close a confirmed period and cancel the closing, open the next. See [docs/DESIGN.md](docs/DESIGN.md).
 - **Download:** an apartment's invoice as the PDF Korto prints, for owners without e-mail.
 - **Watch:** `kojamees selftest` compares Korto's forms with the ones Kojamees last saw.
 - **Serve:** `kojamees mcp` offers the same commands to an AI agent; a write needs the token of its own dry run.
 
-Everything else in Korto is out of scope and stays in the web UI, for now: confirming invoices and cancelling a confirmation, sending invoices, e-mails or reminders to anyone, credit invoices, owners, documents, settings, and any association other than your own.
+Everything else in Korto is out of scope and stays in the web UI, for now: other e-mails and reminders, e-invoices, credit invoices, owners, documents, settings, and any association other than your own.
 
 ## Where it works
 
@@ -143,6 +143,9 @@ kojamees add-expense --like heat "tehing[arve_nr]=101" "read[0][kogus]=5.123"
 kojamees forecast                                  # Korto's forecast for every missing reading
 kojamees check && kojamees distribute              # distribute costs and make the invoices
 kojamees reopen                                    # reopen the last distributed period
+kojamees confirm-invoices                          # confirm a distributed period's invoices (Korto numbers them)
+kojamees send-invoices                             # confirmed invoices to the owners: who gets what, until --apply
+kojamees unconfirm-invoices                        # cancel the confirmation, while no invoice has been e-mailed
 ```
 
 Around the round:
@@ -162,6 +165,9 @@ Each one is a dry run: it prints what would change and which Korto form and acti
 - `add-expense` starts from an earlier invoice (`--like` takes its id or part of the partner name; to do that, Korto fills in its form, as picking the invoice in the web UI does) and changes Korto's own form fields, which the dry run lists. For the rows you change it redoes the sums Korto's page redoes as you type: a new quantity or price gives a new net amount, a new net amount a new unit price, and the total `tehing[tasuda]` follows. It refuses an invoice whose rows and total do not add up, or one of the same partner and number (or amount, without a number) already in the period. Check the dry run against the invoice.
 - `forecast --months 1-12` sets how many earlier months Korto averages (default 6).
 - `reopen` reopens a distributed period, never one whose invoices are confirmed or that is closed.
+- `confirm-invoices` takes a distributed period (by default the only one). It refuses when an older period is not closed or when `check` finds a blocking mistake (`--ignore` as for `check`), and shows the number of invoices and their total. Kojamees has not yet seen Korto's page behind Kinnita arved, so the dry run does not open it; `--apply` opens it and presses Kinnita only if it has nothing to fill in and only the buttons Kinnita and Tagasi, otherwise it shows the page and stops. The first real confirmation is also the first sight of that page.
+- `unconfirm-invoices` takes a confirmed period whose next period is not confirmed, and works like `confirm-invoices`. It refuses when Korto's e-mail history shows invoice e-mails of the period: the owners already have them. Korto keeps no record Kojamees can read of invoices printed on paper.
+- `send-invoices` presses Korto's Trüki ja saada märgitud on a confirmed period: invoices with an e-mail address go to the owners at once, and for the paper ones Korto makes a print file, whose address Kojamees prints. The dry run lists each invoice: apartment, number, sum, to pay, and where it goes (e-mail addresses or paper). `--apartments 1,3` picks apartments; by default all. It refuses an invoice Korto's e-mail history shows as sent already, and an e-invoice; after sending it checks that the history has a new e-mail for every invoice that goes by e-mail.
 - `close` needs the period named. It refuses when an older period is not closed, when the next period is already confirmed, or when Korto's closing page is not the one Kojamees knows; the dry run opens that page, which acts on nothing, and shows Korto's warnings and the newest payment.
 - `unclose` takes a closed period whose next period is not yet confirmed, and works like `close`: the dry run opens Korto's page, `--apply` presses only on the page Kojamees knows. Close the period again before the next one's invoices are confirmed.
 - `import-payments` sends the bank file unchanged to Korto's own import and lists Korto's preview: each row, the apartment Korto matched, whether Korto ticked it, and why Kojamees would not save it (already in Korto by date, amount and payer; no apartment; an amount that is not the bank's; a date outside what it checks). `--apply` saves the rows Korto ticked, never one Kojamees would refuse; `--rows 2,5` saves exactly the rows you name from the list instead. It never ticks a row on its own. Korto keeps the preview in the session: with a session copied from the browser, do not run it while the web UI import is open.

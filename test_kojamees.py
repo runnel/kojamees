@@ -51,20 +51,22 @@ class FakeClient:
         ("yyriarvestus.naidud_ajalugu", "3"): "history.html",
         ("yyriarvestus.saldod", "2"): "balances.html",
         ("yyriarvestus.laekumised", "2"): "payments.html",
+        ("suhtlus.emailide_ajalugu", None): "invoice_emails.html",
     }
 
     union_id = "7"
 
-    def __init__(self, after=None, pages=None, stamp="20261029"):
+    def __init__(self, after=None, pages=None, stamp="20261029", after_posts=1):
         self.requests, self.posts, self.prefills, self.after, self.html = [], [], [], after or {}, pages or {}
+        self.after_posts = after_posts  # how many saves before Korto shows `after`
         self.params = []
         self.stamp = stamp
 
     def get(self, screen, **params):
-        key = (screen, params.get("perioodi_id"))
+        key = (screen + (":andmed" if params.get("arvete_struktuur") == "andmed" else ""), params.get("perioodi_id"))
         self.requests.append(key)
         self.params.append((screen, params))
-        html = self.after[key] if self.posts and key in self.after else self.html.get(key) or fixture(self.pages[key])
+        html = self.after[key] if len(self.posts) >= self.after_posts and key in self.after else self.html.get(key) or fixture(self.pages[key])
         return kojamees.ensure_logged_in(html)
 
     def upload(self, fields, name, filename, data):
@@ -74,6 +76,9 @@ class FakeClient:
 
     def post(self, fields, raw=False):
         urllib.parse.urlencode(fields)  # refuses what the real Client would refuse
+        if raw and dict(fields).get("screen") == "yyriarvestus.arved_saada":
+            self.posts.append(fields)  # Trüki ja saada märgitud: Korto's answer is not a page
+            return self.html.get("send answer", ("text/html; charset=utf-8", b""))
         if raw:
             self.prefills.append(fields)  # a download
             return self.html.get("pdf") or ("application/pdf", b"%PDF-1.7 invoice " + dict(fields)["arve_id"].encode())
@@ -81,6 +86,10 @@ class FakeClient:
             self.prefills.append(fields)
             return self.html.get("prefilled") or fixture("expense_prefilled.html")
         steps = {"yyriarvestus.perioodid_sulge": "closing", "yyriarvestus.perioodid_tyhista_sulgemine": "unclosing"}
+        unseen = {"yyriarvestus.perioodid_kinnita": "confirming", "yyriarvestus.perioodid_tyhista_kinnitamine": "unconfirming"}
+        if dict(fields).get("screen") in unseen and not dict(fields).get("action"):
+            self.posts.append(fields)  # a page Kojamees has not seen: opening it counts as a save
+            return self.html.get(unseen[dict(fields)["screen"]], "")
         if dict(fields).get("screen") in steps and not dict(fields).get("action"):
             self.prefills.append(fields)  # the period page's button only opens Korto's confirmation page
             name = steps[dict(fields)["screen"]]
@@ -89,8 +98,8 @@ class FakeClient:
         return ""
 
 
-def run(*argv, after=None, pages=None, stamp="20261029"):
-    client, out, err = FakeClient(after, pages, stamp), io.StringIO(), io.StringIO()
+def run(*argv, after=None, pages=None, stamp="20261029", after_posts=1):
+    client, out, err = FakeClient(after, pages, stamp, after_posts), io.StringIO(), io.StringIO()
     with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
         code = kojamees.main(list(argv), client=client)
     return code, out.getvalue(), err.getvalue(), client
@@ -557,7 +566,9 @@ class Wave3(unittest.TestCase):
 
 
 CONFIRMED = {("yyriarvestus.naidud", None): fixture("readings_2026_10.html").replace("(jaotatud)", "(kinnitatud)"),
-             ("yyriarvestus.perioodid_vaata", "2"): fixture("period_confirmed.html")}
+             ("yyriarvestus.perioodid_vaata", "2"): fixture("period_confirmed.html"),
+             ("yyriarvestus.arved", "2"): fixture("invoices_confirmed.html"),
+             ("yyriarvestus.arved:andmed", "2"): fixture("invoice_channels.html")}
 
 
 class Watch(unittest.TestCase):
@@ -845,6 +856,160 @@ class Unclose(unittest.TestCase):
         self.assertEqual((code, client.posts, "too late" in err), (2, [], True))
         code, _, err, _ = run("unclose", "--period", "2026-10")
         self.assertEqual((code, "takes a suletud period" in err), (2, True))
+
+
+DISTRIBUTED = {("yyriarvestus.arved", "2"): fixture("invoices_distributed.html")}
+OPENS = {"yyriarvestus.perioodid_kinnita", "yyriarvestus.perioodid_tyhista_kinnitamine"}
+
+
+def step_page_like(screen, period, press, action):
+    """A page shaped like the unclosing page Korto showed, for a step whose own page has not been seen."""
+    return (fixture("unclosing.html").replace("yyriarvestus.perioodid_tyhista_sulgemine", screen)
+            .replace('name="perioodi_id" value="1"', f'name="perioodi_id" value="{period}"')
+            .replace(">Tühista<", f">{press}<").replace("value = 'tyhista'", f"value = '{action}'"))
+
+
+CONFIRMING = step_page_like("yyriarvestus.perioodid_kinnita", "2", "Kinnita", "kinnita")
+
+
+class ConfirmInvoices(unittest.TestCase):
+    def setUp(self):
+        self.assertEqual(run("selftest", "--accept")[0], 0)
+        self.clean = mock.patch.object(kojamees, "findings_of", return_value=[])
+
+    def test_the_dry_run_never_opens_kortos_page_and_shows_the_invoices(self):
+        with self.clean:
+            code, out, err, client = run("confirm-invoices", pages=DISTRIBUTED)
+        self.assertEqual((code, client.posts, client.prefills), (0, [], []), err)
+        self.assertIn("invoices            4, 140.00 EUR in all", out)
+        self.assertIn("does not open it", out)
+        self.assertIn("Korto form: yyriarvestus.perioodid_kinnita, action -", out)
+        self.assertIn(kojamees.DRY_RUN, out)
+
+    def test_blocking_findings_of_check_refuse(self):
+        code, out, _, client = run("confirm-invoices", "--apply", pages=DISTRIBUTED)
+        self.assertEqual((code, client.posts), (2, []))
+        self.assertIn("problem: check: 2 Külm vesi: missing reading", out)
+        self.assertIn("check warns: 3 Külm vesi: negative consumption", out)
+
+    def test_kinnita_is_pressed_only_on_the_page_described(self):
+        confirmed = {("yyriarvestus.naidud", None): fixture("readings_2026_10.html").replace("(jaotatud)", "(kinnitatud)")}
+        with self.clean:
+            code, _, err, client = run("confirm-invoices", "--apply", pages={**DISTRIBUTED, "confirming": CONFIRMING},
+                                       after=confirmed, after_posts=2)
+        self.assertEqual(code, 0, err)
+        self.assertEqual([(sent(f, "screen"), sent(f, "action")) for f in client.posts],
+                         [(["yyriarvestus.perioodid_kinnita"], [""]), (["yyriarvestus.perioodid_kinnita"], ["kinnita"])])
+        with self.clean:  # Korto confirmed as the page opened: nothing more is pressed
+            code, _, err, client = run("confirm-invoices", "--apply", pages=DISTRIBUTED, after=confirmed)
+        self.assertEqual((code, len(client.posts)), (0, 1), err)
+        for page in (CONFIRMING.replace('<input type="hidden" name="perioodi_id"', '<input type="checkbox" name="saada_teade" '
+                                        'value="t" checked><input type="hidden" name="perioodi_id"'),
+                     CONFIRMING.replace("value = 'kinnita'", "value = 'kinnita_ja_saada'"), "",
+                     CONFIRMING.replace(">Tagasi<", ">Saada<")):
+            with self.clean:
+                code, _, err, client = run("confirm-invoices", "--apply", pages={**DISTRIBUTED, "confirming": page})
+            self.assertEqual((code, len(client.posts)), (2, 1), page[-200:])
+            self.assertIn("not the one Kojamees knows", err)
+
+    def test_order_guards_and_the_period_by_default(self):
+        base = fixture("readings_2026_10.html")
+        for page, message in ((base.replace("2026 september (suletud)", "2026 september (kinnitatud)"), "close 2026 september first"),
+                              (base.replace("(jaotatud)", "(avatud)"), "no jaotatud periods"),
+                              (base.replace("2026 september (suletud)", "2026 september (jaotatud)"), "2 jaotatud periods")):
+            with self.clean:
+                code, _, err, client = run("confirm-invoices", "--apply", pages={**DISTRIBUTED, ("yyriarvestus.naidud", None): page})
+            self.assertEqual((code, client.posts, message in err), (2, [], True), message)
+
+    def test_a_kinnita_button_that_acts_is_never_pressed(self):
+        view = fixture("period_view.html")
+        for page in (view.replace("value = 'yyriarvestus.perioodid_kinnita';", "value = 'yyriarvestus.perioodid_kinnita'; "
+                                  "this.form.elements['action'].value = 'kinnita';"),
+                     view.replace("value = 'yyriarvestus.perioodid_kinnita';", "value = 'yyriarvestus.perioodid_kinnita'; return confirm('Sure?');")):
+            with self.clean:
+                code, _, err, client = run("confirm-invoices", "--apply", pages={**DISTRIBUTED, ("yyriarvestus.perioodid_vaata", "2"): page})
+            self.assertEqual((code, client.posts, "no longer only opens its page" in err), (2, [], True))
+
+    def test_selftest_never_opens_the_pages_kojamees_has_not_seen(self):
+        for pages in (None, CONFIRMED):
+            code, out, _, client = run("selftest", pages=pages)
+            self.assertFalse(OPENS & {dict(f).get("screen") for f in client.posts + client.prefills}, out)
+
+
+class UnconfirmInvoices(unittest.TestCase):
+    def setUp(self):
+        self.assertEqual(run("selftest", "--accept", pages=CONFIRMED)[0], 0)
+
+    def test_tuhista_after_opening_and_the_state_is_read_back(self):
+        code, out, err, client = run("unconfirm-invoices", pages=CONFIRMED)
+        self.assertEqual((code, client.posts), (0, []), err)
+        self.assertIn("invoice e-mails sent", out)
+        page = step_page_like("yyriarvestus.perioodid_tyhista_kinnitamine", "2", "Tühista", "tyhista")
+        code, _, err, client = run("unconfirm-invoices", "--apply", pages={**CONFIRMED, "unconfirming": page},
+                                   after={("yyriarvestus.naidud", None): fixture("readings_2026_10.html")}, after_posts=2)
+        self.assertEqual(code, 0, err)
+        self.assertEqual([(sent(f, "screen"), sent(f, "action")) for f in client.posts],
+                         [(["yyriarvestus.perioodid_tyhista_kinnitamine"], [""]), (["yyriarvestus.perioodid_tyhista_kinnitamine"], ["tyhista"])])
+
+    def test_refused_once_korto_e_mailed_an_invoice_of_the_period(self):
+        mailed = fixture("invoice_emails.html").replace("(Test Street 1-3, 2026 september)", "(Test Street 1-3, 2026 oktoober)")
+        code, out, _, client = run("unconfirm-invoices", "--apply", pages={**CONFIRMED, ("suhtlus.emailide_ajalugu", None): mailed})
+        self.assertEqual((code, client.posts), (2, []))
+        self.assertIn("Korto e-mailed 1 invoices of 2026 oktoober, the newest at 20.10.2026 10:00:01", out)
+        next_confirmed = CONFIRMED[("yyriarvestus.naidud", None)].replace("2026 november (avatud)", "2026 november (kinnitatud)")
+        code, _, err, client = run("unconfirm-invoices", "--period", "2026-10", pages={**CONFIRMED, ("yyriarvestus.naidud", None): next_confirmed})
+        self.assertEqual((code, "too late" in err), (2, True))
+
+
+class SendInvoices(unittest.TestCase):
+    def setUp(self):
+        self.assertEqual(run("selftest", "--accept", pages=CONFIRMED)[0], 0)
+
+    def test_the_dry_run_lists_who_gets_what_and_sends_nothing(self):
+        code, out, err, client = run("send-invoices", "--apartments", "1,2,3", pages=CONFIRMED)
+        self.assertEqual((code, client.posts), (0, []), err)
+        self.assertIn("1          26101   50.00  50.00   mari@example.org", out)
+        self.assertIn("2          26102   40.00  40.00   paper", out)
+        self.assertIn("3          26103   30.00  30.00   kati@example.org, karu@example.org", out)
+        self.assertNotIn("26104", out)
+        self.assertIn("3, to 3 e-mail addresses and 1 on paper", out)
+        views = [params.get("arvete_struktuur") for screen, params in client.params if screen == "yyriarvestus.arved"]
+        self.assertEqual(views, ["andmed", "summad"])  # the list is left as the web UI shows it
+
+    def test_ticks_exactly_the_chosen_invoices_and_reads_the_e_mails_back(self):
+        mailed = fixture("invoice_emails.html").replace("</table>", "".join(
+            f'<tr><td></td><td>07.12.2026 10:00:0{n}</td><td>{to}</td><td>Arve nr {nr} (Test Street 1-{a}, 2026 oktoober)</td></tr>'
+            for n, (to, nr, a) in enumerate((("mari@example.org", "26101", 1), ("kati@example.org", "26103", 3)))) + "</table>")
+        answer = {"send answer": ("text/html", b"https://pro.korto.ee/files/print.pdf")}
+        code, out, err, client = run("send-invoices", "--apartments", "1,2,3", "--apply", pages={**CONFIRMED, **answer},
+                                     after={("suhtlus.emailide_ajalugu", None): mailed})
+        self.assertEqual(code, 0, err)
+        self.assertEqual([(sent(f, "screen"), sent(f, "action"), sent(f, "valitud[]")) for f in client.posts],
+                         [(["yyriarvestus.arved_saada"], ["tryki"], ["901", "902", "903"])])
+        self.assertIn("print file for the paper invoices: https://pro.korto.ee/files/print.pdf", out)
+        code, _, err, client = run("send-invoices", "--apartments", "1,3", "--apply", pages=CONFIRMED)  # no e-mail appeared
+        self.assertEqual((code, len(client.posts)), (1, 1))
+        self.assertIn("no new e-mail in Korto's history for apartment 1 (26101), 3 (26103)", err)
+
+    def test_refuses_an_e_invoice_an_invoice_e_mailed_before_and_other_states(self):
+        code, out, _, client = run("send-invoices", "--apply", pages=CONFIRMED)
+        self.assertEqual((code, client.posts), (2, []))
+        self.assertIn("apartment 4: invoice 26104 is an e-invoice", out)
+        mailed = fixture("invoice_emails.html").replace("Arve nr 26091 (Test Street 1-1, 2026 september)",
+                                                        "Arve nr 26101 (Test Street 1-1, 2026 oktoober)")
+        code, out, _, client = run("send-invoices", "--apartments", "1,2", "--apply",
+                                   pages={**CONFIRMED, ("suhtlus.emailide_ajalugu", None): mailed})
+        self.assertEqual((code, client.posts), (2, []))
+        self.assertIn("apartment 1: invoice 26101 was e-mailed at 20.10.2026 10:00:00", out)
+        code, _, err, _ = run("send-invoices", "--apartments", "9", pages=CONFIRMED)
+        self.assertEqual((code, "no invoice for apartment 9" in err), (2, True))
+        code, _, err, _ = run("send-invoices")  # October is distributed in the default fixtures
+        self.assertEqual((code, "no kinnitatud periods" in err), (2, True))
+
+    def test_a_changed_send_form_is_refused(self):
+        changed = fixture("invoices_confirmed.html").replace('name="kreeditarved" value="f"', 'name="kreeditarved" value="t"><input type="text" name="lisatekst" value=""')
+        code, _, err, client = run("send-invoices", "--apartments", "1", "--apply", pages={**CONFIRMED, ("yyriarvestus.arved", "2"): changed})
+        self.assertEqual((code, client.posts, "the send form changed" in err), (2, [], True))
 
 
 class Transport(unittest.TestCase):
@@ -1241,7 +1406,9 @@ class Mcp(unittest.TestCase):
                    "reopen": {}, "add-expense": {"like": "heat", "fields": ["tehing[arve_nr]=101", "read[0][kogus]=5.123"]},
                    "set-residents": {"apartment": "2", "count": "3"}, "set-price": {"code": "041", "price": "-0.50"}, "new-period": {},
                    "close": {"period": "2026-10"}, "unclose": {"period": "2026-10"},
-                   "import-payments": {"file": "/tmp/statement.csv", "rows": [2, 5]}}
+                   "import-payments": {"file": "/tmp/statement.csv", "rows": [2, 5]},
+                   "confirm-invoices": {"ignore": ["4:Soe vesi"]}, "unconfirm-invoices": {"period": "2026-10"},
+                   "send-invoices": {"period": "2026-10", "apartments": "1,3"}}
         server = kojamees.McpServer(None, io.BytesIO(), io.BytesIO(), client=object())
         self.assertEqual(set(samples), set(server.tools))
         for name, arguments in samples.items():

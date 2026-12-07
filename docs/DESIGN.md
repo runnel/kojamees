@@ -121,7 +121,7 @@ Korto can change its forms at any time. Failing loudly on a missing field or but
 - **`selftest --write`.** It would write without `--apply`; every real `--apply` already reads back.
 - **An invoice PDF.** The page's PDF button converts the invoice view, a summary without rows or payment details; the real invoice document comes from "Trüki ja saada märgitud", which also e-mails invoices.
 
-Out of scope on purpose: confirming invoices, sending invoices, e-mails or reminders to anyone, deleting periods or cost types, editing cost types beyond a fixed price, meter replacement, other associations.
+Out of scope on purpose (until 0.6 brought confirming and sending invoices): confirming invoices, sending invoices, e-mails or reminders to anyone, deleting periods or cost types, editing cost types beyond a fixed price, meter replacement, other associations.
 
 ### Budget
 
@@ -248,6 +248,38 @@ Offline, like the rest:
 ### Budget
 
 About 140 lines for login and the env file, 30 for the session and the lock, 250 for the MCP server with its gate. Nearly all of it is guard rails.
+
+## 0.6 — invoices confirmed and sent
+
+The last step of the round that stayed in the web UI. Three commands, no more: the review of 0.4 advised against the credit invoice, the supplier payments export and "Küsi kinnitus", and they stay out.
+
+### Seen in Korto (07.12.2026, GETs only)
+
+Nothing was posted while building these: the November period was distributed and was to stay so.
+
+- A distributed period's page has **Kinnita arved**, which only sets `screen=yyriarvestus.perioodid_kinnita`: no `action`, no `confirm()`. A confirmed period's page has **Tühista kinnitamine**, which only sets `screen=yyriarvestus.perioodid_tyhista_kinnitamine`. Neither page behind them has been loaded: whether it shows a page, as Sulge periood does, or acts as it loads, is not known.
+- The invoice list (`arved`, form `#frmArved`) of a confirmed or closed period has a `valitud[]` box per invoice and **Trüki ja saada märgitud** (`screen=yyriarvestus.arved_saada`, `action=tryki`). It asks nothing: the page's script posts the form at once and opens the answer, either a URL (the print file of the paper invoices) or a page. A distributed period's list has no boxes and no send button.
+- The list's view is a GET filter Korto keeps per session (a new session starts with the defaults): `arvete_vaade` (all, paper only, e-mail only, e-invoices only, …) and `arvete_struktuur`. `summad` has Arve nr., Arve and Tasuda; `andmed` has Arve paberil (a tick icon), Arve e-postiga (addresses, comma separated) and Arve e-arvena.
+- Korto's e-mail history (`suhtlus.emailide_ajalugu`, GET, `emaili_tyybid[A]=t` for invoices, `alates`, `kuni`) lists one row per recipient: sent at, address, and the subject `Arve nr N (address, period)`. It is the only record of what was sent; Korto keeps none Kojamees can read for paper. The page has no period selector, so `ensure_logged_in` also accepts the association selector (`id="yhistu_valik"`), which every logged-in page has and the login page has not.
+
+### Commands
+
+| Command | Korto form, button and `action` | Guard rails |
+|---|---|---|
+| `kojamees confirm-invoices [--period …] [--ignore …]` | `perioodid_vaata`, Kinnita arved opens `perioodid_kinnita`; there, Kinnita, `kinnita` (expected, not seen) | a distributed period, by default the only one; every older period closed (the next period starts from the closing balances) and the next one not confirmed; `check` without blocking findings; the dry run shows the number of invoices and their total, and never opens Korto's page |
+| `kojamees unconfirm-invoices [--period …]` | `perioodid_vaata`, Tühista kinnitamine opens `perioodid_tyhista_kinnitamine`; there, Tühista, `tyhista` (expected, not seen) | a confirmed period, by default the only one, whose next period is not confirmed; refused when the e-mail history has an invoice e-mail of the period, from its first day to today |
+| `kojamees send-invoices [--period …] [--apartments 1,3,…]` | `arved` (`#frmArved`), the chosen invoices' `valitud[]` ticked, Trüki ja saada märgitud: `arved_saada`, `action=tryki` | a confirmed period, by default the only one; the dry run lists each invoice with its number, sum, amount to pay and where it goes (addresses, paper, nothing); refuses an invoice whose number the e-mail history has for this period, and an e-invoice (never seen sent); read-back: a new history row for each invoice that goes by e-mail; the print file's URL is printed |
+
+**Steps whose own page is not seen.** `STEPS` gains `seen`. For `close` and `unclose` the dry run opens Korto's page, as before. For the two new steps it does not, and selftest never loads their pages either. `--apply` posts the period page's button through `submit` (baseline entry `period:jaotatud` or `period:kinnitatud`, the MCP gate, `saving` set), and then: if the period is in the new state, Korto acted as the page opened, and that is the change asked for; otherwise the answer must be exactly the page `step_form` describes (this period, nothing to fill in, the step's button and Tagasi, that button setting only `action`), and only then is the button pressed and the state read back. Any other answer is described and nothing more is sent. A checkbox such as "notify the owners" is a field to fill in, so a page with one is refused. The first real confirmation in the December round is therefore also the first sight of the page; its fixture and a `seen` row come after it.
+
+**Sending.** Korto's answer is not a page, so `submit` takes `raw` for it, and a raw POST answered with a redirect is a save like any other (an empty answer) instead of an error. The list is read twice, `andmed` then `summad`, so that the session's view ends as Korto's default and as `table` and `invoice-pdf` expect it; the invoices are matched by their `valitud[]` id. The send form is in the baseline as `send`, loaded by selftest from a confirmed period.
+
+### Open
+
+- What `perioodid_kinnita` and `perioodid_tyhista_kinnitamine` show, and whether confirming e-mails owners by itself (DESIGN 0.3 said it "notifies owners"; the period page's Teated tab was empty). Seen at the first `--apply`.
+- What `tryki` does with an invoice that has neither an address nor paper, and with an e-invoice; whether the answer's URL is the print file.
+- Whether the e-mail history pages its rows. Two months of one association (58 rows) came unpaged.
+- Whether cancelling a confirmation after printing paper invoices is safe: Korto leaves no trace Kojamees can read.
 
 ## Repository
 
