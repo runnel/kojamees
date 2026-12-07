@@ -64,10 +64,13 @@ class UsageError(Exception):
 
 # --- transport -------------------------------------------------------------------------
 
-def ensure_logged_in(html):
-    """Every Korto billing page has the period selector, and every page of an association its selector (the
-    e-mail history has no period); the login page has neither."""
-    if 'name="perioodi_id"' not in html and 'id="yhistu_valik"' not in html:
+HISTORY = "suhtlus.emailide_ajalugu"  # Korto's history of sent e-mails: no period selector
+
+
+def ensure_logged_in(html, screen=None):
+    """Every Korto billing page has the period selector; the e-mail history has only the association's selector.
+    The login page has neither."""
+    if 'name="perioodi_id"' not in html and not (screen == HISTORY and 'id="yhistu_valik"' in html):
         raise SessionExpired(EXPIRED)
     return html
 
@@ -125,7 +128,7 @@ class Client:
         self.until, self.saving = "", False  # the token's last day; whether this run sent its saving POST
 
     def get(self, screen, **params):
-        return self._send(f"{BASE}?{urllib.parse.urlencode({'yhistu_id': self.union_id, **params, 'screen': screen})}")
+        return self._send(f"{BASE}?{urllib.parse.urlencode({'yhistu_id': self.union_id, **params, 'screen': screen})}", screen=screen)
 
     def post(self, fields, raw=False):
         """Submit form fields as the browser does. Korto answers a save with a redirect, which is not
@@ -140,7 +143,7 @@ class Client:
                      'Content-Type: application/octet-stream\r\n\r\n'.encode() + data + b"\r\n")
         return self._send(BASE, b"".join(parts) + f"--{boundary}--\r\n".encode(), content_type=f"multipart/form-data; boundary={boundary}")
 
-    def _send(self, url, data=None, raw=False, content_type=None):
+    def _send(self, url, data=None, raw=False, content_type=None, screen=None):
         if data is not None and self.token and not self.session_id:
             raise UsageError("Kojamees sends no form before Korto has opened a page in this run")
         cookies = [f"auth_token={self.token}"] if self.token else []
@@ -154,7 +157,7 @@ class Client:
             with _one_at_a_time(), _opener.open(urllib.request.Request(url, data, headers), timeout=60) as response:
                 if raw:
                     return response.headers.get("Content-Type", ""), response.read()
-                html = ensure_logged_in(response.read().decode("utf-8", "replace"))
+                html = ensure_logged_in(response.read().decode("utf-8", "replace"), screen)
                 self._keep_session(getattr(response, "headers", None))
                 stamp = re.search(r"javascript/[^\"'?]+\.js\?(\d{8})", html)  # Korto's release stamp on its own scripts
                 self.stamp = stamp.group(1) if stamp else self.stamp
@@ -1171,6 +1174,9 @@ def unseen_step(client, args, step, period, available):
                             "their owners, and cancelling the confirmation would leave them invoices Korto no longer has. "
                             "Do it in the web UI if you must.")
     changes.append(("state", period["state"], step["to"]))
+    if args.command == "confirm-invoices":
+        print("Confirmed invoices are numbered and visible to the owners, and confirming may itself e-mail them: "
+              "Kojamees has not seen whether it does.")
     print(f"Kojamees has not seen Korto's page behind {step['open']}, so the dry run does not open it. --apply opens it, "
           f"and presses {step['press']} only if it has nothing to fill in and only the buttons {step['press']} and Tagasi; "
           "otherwise it shows that page and stops.")
@@ -1179,6 +1185,10 @@ def unseen_step(client, args, step, period, available):
         if state_of(client, period) == step["to"]:
             return None  # Korto acted as the page opened
         page = step_form(answer, period, step)  # an unknown page: described, never pressed
+        hidden = {c["name"] for c in page if c["type"] == "hidden" and c["name"]}
+        if hidden - {"_csrf_token", "screen", "action", "perioodi_id", "yhistu_id", "tab"} - {n for n in hidden if n.startswith("return")}:
+            raise UsageError(f"Korto's page for {step['open']} sends fields Kojamees does not know "
+                             f"({', '.join(sorted(hidden))}): {describe(answer)}. Do it in the web UI.")
         for warning in warnings(answer):
             print("Korto warns:", warning)
         answer = client.post(press(page, step["press"]))
@@ -1227,8 +1237,8 @@ def invoice_emails(client, period):
     """{invoice number: [when sent, …]} from Korto's history of invoice e-mails, from the period's first day to
     today. Korto names each invoice e-mail "Arve nr N (address, period)", one per recipient."""
     end = period_end(period["name"])
-    page = client.get("suhtlus.emailide_ajalugu", **{"emaili_tyybid[A]": "t", "alates": f"01.{end:%m.%Y}",
-                                                     "kuni": f"{max(dt.date.today(), end):%d.%m.%Y}"})
+    until = max(dt.date.today() + dt.timedelta(days=1), end)  # a day past today, in case Korto's "until" excludes it
+    page = client.get(HISTORY, **{"emaili_tyybid[A]": "t", "alates": f"01.{end:%m.%Y}", "kuni": f"{until:%d.%m.%Y}"})
     rows = next(([[c["text"] for c in row] for row in t] for t in tables(page).values()
                  if t and [c["text"] for c in t[0]][1:4] == ["Saadetud", "Saaja e-posti aadress", "Pealkiri"]), None)
     if rows is None:
@@ -1263,8 +1273,9 @@ def invoice_list(client, period):
             else:
                 entry.update(paper="tick" in cells["Arve paberil"]["icons"], einvoice=cells["Arve e-arvena"]["text"],
                              email=[a.strip() for a in cells["Arve e-postiga"]["text"].split(",") if a.strip()])
-    if not found or any(len(entry) != 8 for entry in found.values()):  # in both views
-        raise UsageError(f"Korto's invoice list of {period['name']} has no invoices to tick, or its two views disagree")
+    boxes = [c["value"] for f in forms(page) for c in f if c["name"] == "valitud[]"]
+    if not found or any(len(entry) != 8 for entry in found.values()) or sorted(boxes) != sorted(found):  # in both views
+        raise UsageError(f"Korto's invoice list of {period['name']} has no invoices to tick, or rows Kojamees cannot read")
     return list(found.values()), page
 
 
@@ -1307,7 +1318,8 @@ def cmd_send_invoices(client, args):
         missing = [f"{i['apartment']} ({i['number']})" for i in chosen
                    if i["email"] and len(after.get(i["number"], [])) <= before[i["number"]]]
         if missing:
-            return f"no new e-mail in Korto's history for apartment {', '.join(missing)}"
+            return (f"no new e-mail in Korto's history for apartment {', '.join(missing)}. Korto may still be sending, "
+                    "and running it again may e-mail the owners twice")
     return submit(client, args, "send", form, f"{period['name']}: {SEND}",
                   [("invoices", "", f"{len(chosen)}, to {sum(len(i['email']) for i in chosen)} e-mail addresses"
                     f" and {sum(i['paper'] for i in chosen)} on paper")], fields, verify, problems, raw=True)

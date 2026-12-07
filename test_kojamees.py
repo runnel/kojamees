@@ -67,7 +67,7 @@ class FakeClient:
         self.requests.append(key)
         self.params.append((screen, params))
         html = self.after[key] if len(self.posts) >= self.after_posts and key in self.after else self.html.get(key) or fixture(self.pages[key])
-        return kojamees.ensure_logged_in(html)
+        return kojamees.ensure_logged_in(html, screen)
 
     def upload(self, fields, name, filename, data):
         urllib.parse.urlencode(fields)
@@ -906,11 +906,13 @@ class ConfirmInvoices(unittest.TestCase):
         for page in (CONFIRMING.replace('<input type="hidden" name="perioodi_id"', '<input type="checkbox" name="saada_teade" '
                                         'value="t" checked><input type="hidden" name="perioodi_id"'),
                      CONFIRMING.replace("value = 'kinnita'", "value = 'kinnita_ja_saada'"), "",
-                     CONFIRMING.replace(">Tagasi<", ">Saada<")):
+                     CONFIRMING.replace(">Tagasi<", ">Saada<"),
+                     CONFIRMING.replace('<input type="hidden" name="perioodi_id"', '<input type="hidden" name="saada_teade" value="t">'
+                                        '<input type="hidden" name="perioodi_id"')):
             with self.clean:
                 code, _, err, client = run("confirm-invoices", "--apply", pages={**DISTRIBUTED, "confirming": page})
             self.assertEqual((code, len(client.posts)), (2, 1), page[-200:])
-            self.assertIn("not the one Kojamees knows", err)
+            self.assertTrue("not the one Kojamees knows" in err or "fields Kojamees does not know" in err, err)
 
     def test_order_guards_and_the_period_by_default(self):
         base = fixture("readings_2026_10.html")
@@ -990,6 +992,7 @@ class SendInvoices(unittest.TestCase):
         code, _, err, client = run("send-invoices", "--apartments", "1,3", "--apply", pages=CONFIRMED)  # no e-mail appeared
         self.assertEqual((code, len(client.posts)), (1, 1))
         self.assertIn("no new e-mail in Korto's history for apartment 1 (26101), 3 (26103)", err)
+        self.assertIn("may e-mail the owners twice", err)
 
     def test_refuses_an_e_invoice_an_invoice_e_mailed_before_and_other_states(self):
         code, out, _, client = run("send-invoices", "--apply", pages=CONFIRMED)
@@ -1005,6 +1008,17 @@ class SendInvoices(unittest.TestCase):
         self.assertEqual((code, "no invoice for apartment 9" in err), (2, True))
         code, _, err, _ = run("send-invoices")  # October is distributed in the default fixtures
         self.assertEqual((code, "no kinnitatud periods" in err), (2, True))
+
+    def test_an_invoice_row_it_cannot_read_stops_the_send(self):
+        odd = fixture("invoices_confirmed.html").replace('<td class="number">26104</td>', '', 1)
+        code, _, err, client = run("send-invoices", "--apartments", "1", pages={**CONFIRMED, ("yyriarvestus.arved", "2"): odd})
+        self.assertEqual((code, client.posts, "rows Kojamees cannot read" in err), (2, [], True))
+
+    def test_only_the_e_mail_history_passes_without_a_period_selector(self):
+        history = fixture("invoice_emails.html")
+        self.assertEqual(kojamees.ensure_logged_in(history, kojamees.HISTORY), history)
+        with self.assertRaises(kojamees.SessionExpired):
+            kojamees.ensure_logged_in(history, "yyriarvestus.arved")
 
     def test_a_changed_send_form_is_refused(self):
         changed = fixture("invoices_confirmed.html").replace('name="kreeditarved" value="f"', 'name="kreeditarved" value="t"><input type="text" name="lisatekst" value=""')
