@@ -696,6 +696,28 @@ class Close(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("the period is kinnitatud", err)
 
+    def test_ava_jargmine_periood_is_left_unticked_and_the_baseline_still_matches(self):
+        known = fixture("closing.html")  # the baseline from setUp was taken from this page, which does not ask
+        asking = known.replace('<input type="hidden" name="perioodi_id"', '<label><input type="checkbox" name="ava_uus_periood" '
+                               'value="t" checked="checked"> Open the next period</label><input type="hidden" name="perioodi_id"')
+        code, out, err, client = run("close", "--period", "2026-10", pages={**CONFIRMED, "closing": asking})
+        self.assertEqual((code, client.posts), (0, []), err)
+        self.assertRegex(out, r"next period +not opened \(new-period opens it\)")
+        self.assertIn("baseline: matches", out)
+        code, out, _, _ = run("close", "--period", "2026-10", pages=CONFIRMED)  # no next period to ask about: no row
+        self.assertNotIn("next period", out)
+        closed = {("yyriarvestus.naidud", None): CONFIRMED[("yyriarvestus.naidud", None)].replace("(kinnitatud)", "(suletud)")}
+        code, _, err, client = run("close", "--period", "2026-10", "--apply", pages={**CONFIRMED, "closing": asking}, after=closed)
+        self.assertEqual(code, 0, err)
+        self.assertEqual([(sent(f, "action"), sent(f, "ava_uus_periood")) for f in client.posts], [(["sulge"], [])])
+        for page in (asking.replace('type="checkbox" name="ava_uus_periood"', 'type="text" name="ava_uus_periood"'),
+                     asking.replace("Open the next period</label>", 'Open the next period</label><input type="checkbox" '
+                                    'name="ava_uus_periood" value="t">'),
+                     asking.replace("Open the next period</label>", 'Open the next period</label><input type="checkbox" '
+                                    'name="teavita" value="t">')):
+            code, _, err, client = run("close", "--period", "2026-10", "--apply", pages={**CONFIRMED, "closing": page})
+            self.assertEqual((code, client.posts, "not the one Kojamees knows" in err), (2, [], True), page[-300:])
+
     def test_an_unknown_closing_page_is_described_never_pressed(self):
         known = fixture("closing.html")
         for page in (known.replace('<input type="hidden" name="perioodi_id"', '<input type="text" name="date" value="1">'
