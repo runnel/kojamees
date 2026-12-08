@@ -1113,12 +1113,15 @@ def describe(html):
 # A step whose own page was seen live is "seen": its dry run opens that page. For the others only the period page's
 # button was seen (07.12.2026): the dry run never opens their page, which might act as soon as it is loaded, and
 # --apply presses on it only if it is exactly the page described here, else describes it and stops.
+# "fields": what a step's page asks for; "may": what it asks for only sometimes. Nothing else may be asked for.
 STEPS = {"close": {"open": "Sulge periood", "screen": "yyriarvestus.perioodid_sulge", "press": "Sulge", "action": "sulge",
-                   "from": "kinnitatud", "to": "suletud", "seen": True},           # seen 25.11.2026
+                   "from": "kinnitatud", "to": "suletud", "seen": True,           # seen 25.11.2026
+                   # Ava järgmine periood, ticked, while there is no next period (08.12.2026); none on 25.11.2026
+                   "may": {"ava_uus_periood": "checkbox"}},
          "unclose": {"open": "Tühista sulgemine", "screen": "yyriarvestus.perioodid_tyhista_sulgemine", "press": "Tühista",
                      "action": "tyhista", "from": "suletud", "to": "kinnitatud", "seen": True},  # seen 25.11.2026
          # Its page, opened on 08.12.2026 without acting, asks for the invoice date, which Korto suggests as the period's
-         # last day, and has Ava järgmine periood, unticked. "fields": what the page may ask for, and nothing else.
+         # last day, and has Ava järgmine periood, unticked.
          "confirm-invoices": {"open": "Kinnita arved", "screen": "yyriarvestus.perioodid_kinnita", "press": "Kinnita",
                               "action": "kinnita", "from": "jaotatud", "to": "kinnitatud", "seen": False,
                               "fields": {"arvepaev": "text", "ava_uus_periood": "checkbox"}},
@@ -1128,6 +1131,7 @@ STEPS = {"close": {"open": "Sulge periood", "screen": "yyriarvestus.perioodid_su
          # like the others it only opens a page of Korto's own. "asks": the period page's button may carry confirm().
          "reopen": {"open": REOPEN, "screen": "yyriarvestus.perioodid_taasava", "press": "Taasava", "action": "taasava",
                     "from": "jaotatud", "to": "avatud", "seen": False, "asks": True}}
+NEXT = "ava_uus_periood"  # Ava järgmine periood: always left unticked, the next period is new-period's, with its checks
 NAMED = ("close", "unclose")  # steps that always take --period; the others default to the one period they can act on
 
 
@@ -1163,6 +1167,9 @@ def cmd_period_step(client, args):
         dates = []
     page = step_page(client, period, step)
     form = step_form(page, period, step)
+    asks_next = any(c["name"] == NEXT for c in form)
+    if asks_next:
+        fill(form, NEXT, False)
     for warning in warnings(page):
         print("Korto warns:", warning)
 
@@ -1170,8 +1177,9 @@ def cmd_period_step(client, args):
         state = state_of(client, period)
         if state != step["to"]:
             return f"the period is {state}; Korto answered: {describe(answer)}"
-    changes = [("payments", "", f"{len(dates)}, newest {max(dates):%d.%m.%Y}" if dates else "none"),
-               ("state", period["state"], step["to"])]
+    changes = [("payments", "", f"{len(dates)}, newest {max(dates):%d.%m.%Y}" if dates else "none")]
+    changes += [("next period", "", "not opened (new-period opens it)")] if asks_next else []
+    changes.append(("state", period["state"], step["to"]))
     return submit(client, args, args.command, form, f"{period['name']}: {args.command}", changes, press(form, step["press"]), verify)
 
 
@@ -1227,7 +1235,7 @@ def unseen_step(client, args, step, period, available):
             raise UsageError(f"Korto suggests invoices dated {value(page, 'arvepaev')}, not {day}, the last day of "
                              f"{period['name']}: nothing was confirmed. {describe(answer)}")
         if day:
-            fill(page, "ava_uus_periood", False)
+            fill(page, NEXT, False)
         for warning in warnings(answer):
             print("Korto warns:", warning)
         answer = client.post(press(page, step["press"]))
@@ -1255,18 +1263,29 @@ def step_page(client, period, step):
 
 
 def step_form(page, period, step):
-    """The confirmation page as Kojamees knows it: only the step's fields to fill in, the step's button and Tagasi, for
-    this period."""
+    """The confirmation page as Kojamees knows it: the step's fields to fill in, perhaps those it may ask for, nothing
+    else, the step's button and Tagasi, for this period."""
     form = next((f for f in forms(page) if any(_label(c) == step["press"] for c in f)), None)
     if form is None or value(form, "screen") != step["screen"] or value(form, "perioodi_id") != period["id"] \
             or sorted(_label(c) for c in form if c["type"] == "submit") != sorted([step["press"], "Tagasi"]) \
             or " ".join(next(c["onclick"] for c in form if _label(c) == step["press"]).split()) \
             != f"this.form.elements['action'].value = '{step['action']}';" \
-            or sorted((c["name"], c["type"]) for c in form if c["name"] and c["type"] not in ("hidden",) + BUTTONS) \
-            != sorted(step.get("fields", {}).items()):
+            or not set(step.get("fields", {}).items()) <= asked(form) \
+            or not asked(form) <= set(step.get("fields", {}).items()) | set(step.get("may", {}).items()) \
+            or len(asked(form)) != sum(1 for c in form if c["name"] and c["type"] not in ("hidden",) + BUTTONS):
         raise UsageError(f"Korto's page for {step['open']} is not the one Kojamees knows: {describe(page)}. "
                          "Do it in the web UI.")
+    declared = {**step.get("fields", {}), **step.get("may", {})}
+    if declared:  # checked just above; the baseline holds the rest, so a page that asks only sometimes keeps one baseline
+        rest = Form(c for c in form if c["name"] not in declared)
+        rest.attrs = form.attrs
+        form.shape = fingerprint(rest)
     return form
+
+
+def asked(form):
+    """What a page asks the person to fill in: (name, type) of each field that is neither hidden nor a button."""
+    return {(c["name"], c["type"]) for c in form if c["name"] and c["type"] not in ("hidden",) + BUTTONS}
 
 
 # --- invoices out: who gets what, and what Korto has e-mailed ------------------------------
