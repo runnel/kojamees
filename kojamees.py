@@ -30,7 +30,7 @@ from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from html import unescape
 from html.parser import HTMLParser
 
-__version__ = "0.5.1"
+__version__ = "0.6.0"
 HOST = "https://pro.korto.ee/"
 BASE = HOST + "index.php"
 USER_AGENT = f"kojamees/{__version__} (+https://github.com/runnel/kojamees)"
@@ -1121,7 +1121,7 @@ STEPS = {"close": {"open": "Sulge periood", "screen": "yyriarvestus.perioodid_su
          "unclose": {"open": "Tühista sulgemine", "screen": "yyriarvestus.perioodid_tyhista_sulgemine", "press": "Tühista",
                      "action": "tyhista", "from": "suletud", "to": "kinnitatud", "seen": True},  # seen 25.11.2026
          # Its page, opened on 08.12.2026 without acting, asks for the invoice date, which Korto suggests as the period's
-         # last day, and has Ava järgmine periood, unticked.
+         # last day, and has Ava järgmine periood, unticked. Pressed live the same day; it e-mailed nobody.
          "confirm-invoices": {"open": "Kinnita arved", "screen": "yyriarvestus.perioodid_kinnita", "press": "Kinnita",
                               "action": "kinnita", "from": "jaotatud", "to": "kinnitatud", "seen": False,
                               "fields": {"arvepaev": "text", "ava_uus_periood": "checkbox"}},
@@ -1213,10 +1213,10 @@ def unseen_step(client, args, step, period, available):
         changes += [("invoice date", "", day), ("next period", "", "not opened (new-period opens it)")]
     changes.append(("state", period["state"], step["to"]))
     if args.command == "confirm-invoices":
-        print("Confirmed invoices are numbered and visible to the owners, and confirming may itself e-mail them: "
-              "Kojamees has not seen whether it does.")
+        print("Confirmed invoices are numbered and visible to the owners. Confirming e-mails nobody (08.12.2026): "
+              "send-invoices does.")
     asks = " and ".join(step.get("fields", {})) or "nothing"
-    print(f"Kojamees has not seen Korto's page behind {step['open']} act, so the dry run does not open it. --apply opens "
+    print(f"Korto's page behind {step['open']} has no baseline of its own, so the dry run does not open it. --apply opens "
           f"it, and presses {step['press']} only if it asks for {asks}, with only the buttons {step['press']} and Tagasi; "
           "otherwise it shows that page and stops.")
 
