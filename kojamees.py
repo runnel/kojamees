@@ -1117,8 +1117,11 @@ STEPS = {"close": {"open": "Sulge periood", "screen": "yyriarvestus.perioodid_su
                    "from": "kinnitatud", "to": "suletud", "seen": True},           # seen 25.11.2026
          "unclose": {"open": "Tühista sulgemine", "screen": "yyriarvestus.perioodid_tyhista_sulgemine", "press": "Tühista",
                      "action": "tyhista", "from": "suletud", "to": "kinnitatud", "seen": True},  # seen 25.11.2026
+         # Its page, opened on 08.12.2026 without acting, asks for the invoice date, which Korto suggests as the period's
+         # last day, and has Ava järgmine periood, unticked. "fields": what the page may ask for, and nothing else.
          "confirm-invoices": {"open": "Kinnita arved", "screen": "yyriarvestus.perioodid_kinnita", "press": "Kinnita",
-                              "action": "kinnita", "from": "jaotatud", "to": "kinnitatud", "seen": False},
+                              "action": "kinnita", "from": "jaotatud", "to": "kinnitatud", "seen": False,
+                              "fields": {"arvepaev": "text", "ava_uus_periood": "checkbox"}},
          "unconfirm-invoices": {"open": "Tühista kinnitamine", "screen": "yyriarvestus.perioodid_tyhista_kinnitamine",
                                 "press": "Tühista", "action": "tyhista", "from": "kinnitatud", "to": "jaotatud", "seen": False},
          # Taasava periood asks confirm() in the browser, yet its live press of 07.12.2026 left the period distributed:
@@ -1197,12 +1200,16 @@ def unseen_step(client, args, step, period, available):
             problems.append(f"Korto e-mailed {len(sent)} invoices of {period['name']}, the newest at {newest}: they reached "
                             "their owners, and cancelling the confirmation would leave them invoices Korto no longer has. "
                             "Do it in the web UI if you must.")
+    day = f"{period_end(period['name']):%d.%m.%Y}" if args.command == "confirm-invoices" else None
+    if day:  # as Korto suggests it; the next period is new-period's, with its own checks
+        changes += [("invoice date", "", day), ("next period", "", "not opened (new-period opens it)")]
     changes.append(("state", period["state"], step["to"]))
     if args.command == "confirm-invoices":
         print("Confirmed invoices are numbered and visible to the owners, and confirming may itself e-mail them: "
               "Kojamees has not seen whether it does.")
-    print(f"Kojamees has not seen Korto's page behind {step['open']}, so the dry run does not open it. --apply opens it, "
-          f"and presses {step['press']} only if it has nothing to fill in and only the buttons {step['press']} and Tagasi; "
+    asks = " and ".join(step.get("fields", {})) or "nothing"
+    print(f"Kojamees has not seen Korto's page behind {step['open']} act, so the dry run does not open it. --apply opens "
+          f"it, and presses {step['press']} only if it asks for {asks}, with only the buttons {step['press']} and Tagasi; "
           "otherwise it shows that page and stops.")
 
     def verify(answer):
@@ -1216,6 +1223,11 @@ def unseen_step(client, args, step, period, available):
         if unknown:
             raise UsageError(f"Korto's page for {step['open']} sends fields Kojamees does not know "
                              f"({', '.join(f'{n}={v}' for n, v in sorted(unknown.items()))}): {describe(answer)}. Do it in the web UI.")
+        if day and value(page, "arvepaev") != day:
+            raise UsageError(f"Korto suggests invoices dated {value(page, 'arvepaev')}, not {day}, the last day of "
+                             f"{period['name']}: nothing was confirmed. {describe(answer)}")
+        if day:
+            fill(page, "ava_uus_periood", False)
         for warning in warnings(answer):
             print("Korto warns:", warning)
         answer = client.post(press(page, step["press"]))
@@ -1243,13 +1255,15 @@ def step_page(client, period, step):
 
 
 def step_form(page, period, step):
-    """The confirmation page as Kojamees knows it: nothing to fill in, the step's button and Tagasi, for this period."""
+    """The confirmation page as Kojamees knows it: only the step's fields to fill in, the step's button and Tagasi, for
+    this period."""
     form = next((f for f in forms(page) if any(_label(c) == step["press"] for c in f)), None)
     if form is None or value(form, "screen") != step["screen"] or value(form, "perioodi_id") != period["id"] \
             or sorted(_label(c) for c in form if c["type"] == "submit") != sorted([step["press"], "Tagasi"]) \
             or " ".join(next(c["onclick"] for c in form if _label(c) == step["press"]).split()) \
             != f"this.form.elements['action'].value = '{step['action']}';" \
-            or any(c["name"] and c["type"] not in ("hidden",) + BUTTONS for c in form):
+            or sorted((c["name"], c["type"]) for c in form if c["name"] and c["type"] not in ("hidden",) + BUTTONS) \
+            != sorted(step.get("fields", {}).items()):
         raise UsageError(f"Korto's page for {step['open']} is not the one Kojamees knows: {describe(page)}. "
                          "Do it in the web UI.")
     return form
