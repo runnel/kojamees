@@ -911,7 +911,10 @@ def step_page_like(screen, period, press, action):
             .replace(">Tühista<", f">{press}<").replace("value = 'tyhista'", f"value = '{action}'"))
 
 
-CONFIRMING = step_page_like("yyriarvestus.perioodid_kinnita", "2", "Kinnita", "kinnita")
+ASKS = ('<p>Invoice date: <input type="text" name="arvepaev" value="{}" size="10"></p><p><label><input type="checkbox" '
+        'name="ava_uus_periood" value="1"{}> Open the next period</label></p><input type="hidden" name="perioodi_id"')
+CONFIRMING = step_page_like("yyriarvestus.perioodid_kinnita", "2", "Kinnita", "kinnita").replace(
+    '<input type="hidden" name="perioodi_id"', ASKS.format("31.10.2026", ""))
 
 
 class ConfirmInvoices(unittest.TestCase):
@@ -923,7 +926,7 @@ class ConfirmInvoices(unittest.TestCase):
         with self.clean:
             code, out, err, client = run("confirm-invoices", pages=DISTRIBUTED)
         self.assertEqual((code, client.posts, client.prefills), (0, [], []), err)
-        self.assertIn("invoices            4, 140.00 EUR in all", out)
+        self.assertRegex(out, r"invoices +4, 140.00 EUR in all")
         self.assertIn("does not open it", out)
         self.assertIn("Korto form: yyriarvestus.perioodid_kinnita, action -", out)
         self.assertIn(kojamees.DRY_RUN, out)
@@ -942,6 +945,12 @@ class ConfirmInvoices(unittest.TestCase):
         self.assertEqual(code, 0, err)
         self.assertEqual([(sent(f, "screen"), sent(f, "action")) for f in client.posts],
                          [(["yyriarvestus.perioodid_kinnita"], [""]), (["yyriarvestus.perioodid_kinnita"], ["kinnita"])])
+        self.assertEqual((sent(client.posts[1], "arvepaev"), sent(client.posts[1], "ava_uus_periood")), (["31.10.2026"], []))
+        ticked = CONFIRMING.replace('value="1">', 'value="1" checked>')  # Korto ticking it: Kojamees unticks it
+        with self.clean:
+            code, _, err, client = run("confirm-invoices", "--apply", pages={**DISTRIBUTED, "confirming": ticked},
+                                       after=confirmed, after_posts=2)
+        self.assertEqual((code, sent(client.posts[1], "action"), sent(client.posts[1], "ava_uus_periood")), (0, ["kinnita"], []), err)
         with self.clean:  # Korto confirmed as the page opened: nothing more is pressed
             code, _, err, client = run("confirm-invoices", "--apply", pages=DISTRIBUTED, after=confirmed)
         self.assertEqual((code, len(client.posts)), (0, 1), err)
@@ -955,6 +964,21 @@ class ConfirmInvoices(unittest.TestCase):
                 code, _, err, client = run("confirm-invoices", "--apply", pages={**DISTRIBUTED, "confirming": page})
             self.assertEqual((code, len(client.posts)), (2, 1), page[-200:])
             self.assertTrue("not the one Kojamees knows" in err or "fields Kojamees does not know" in err, err)
+        bare = step_page_like("yyriarvestus.perioodid_kinnita", "2", "Kinnita", "kinnita")  # without the date: not the page seen
+        for page, message in ((bare, "not the one Kojamees knows"),
+                              (CONFIRMING.replace('value="31.10.2026"', 'value="08.12.2026"'),
+                               "Korto suggests invoices dated 08.12.2026, not 31.10.2026")):
+            with self.clean:
+                code, _, err, client = run("confirm-invoices", "--apply", pages={**DISTRIBUTED, "confirming": page})
+            self.assertEqual((code, len(client.posts), message in err), (2, 1, True), err)
+
+    def test_the_dry_run_names_the_invoice_date_and_leaves_the_next_period(self):
+        with self.clean:
+            code, out, err, client = run("confirm-invoices", pages=DISTRIBUTED)
+        self.assertEqual((code, client.posts), (0, []), err)
+        self.assertRegex(out, r"invoice date +31.10.2026")
+        self.assertIn("not opened (new-period opens it)", out)
+        self.assertIn("only if it asks for arvepaev and ava_uus_periood", out)
 
     def test_order_guards_and_the_period_by_default(self):
         base = fixture("readings_2026_10.html")
